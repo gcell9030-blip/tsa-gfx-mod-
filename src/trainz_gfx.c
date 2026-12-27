@@ -268,6 +268,8 @@ struct ProgRec {
     int is_persp;
     float last_mvp[16];
     float last_to_sh[16];
+    int has_raw_light;
+    float raw_light[3];
 };
 static struct ProgRec g_pc[PROG_CAP];
 
@@ -570,7 +572,7 @@ static void load_cfg(void) {
     build_light_mat();
     char msg[240];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.8-st10 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.8-st11 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sun_dir[0], g_sun_dir[1], g_sun_dir[2]);
     glog(msg);
@@ -979,6 +981,7 @@ static struct ProgRec *prog_slot(GLuint prog) {
         g_pc[i].loc_sh_str = g_pc[i].loc_sh_dbg = -1;
         g_pc[i].loc_to_sh_far = g_pc[i].loc_sh_map_far = g_pc[i].loc_sh_far_on = -1;
         g_pc[i].loc_sh_texel_far = g_pc[i].loc_sh_bias_far = -1;
+        g_pc[i].has_raw_light = 0;
         return &g_pc[i];
     }
     return &g_pc[prog % PROG_CAP];
@@ -2086,22 +2089,25 @@ static void finalize_sun_vote(void) {
     apply_sun_vote(w->dir, w->prog, w->role, w->weight, 0);
 }
 
-static void capture_main_light(GLuint prog, float x, float y, float z) {
-    if (!g_cfg_enabled || g_in_sh_pass) return;
+static GLuint g_xf_prog[8];
+static float g_xf_last_raw[8][3];
+static int g_xf_cnt = 0;
+static int g_xf_logs = 0;
+
+static void capture_main_light(GLuint prog, const struct ProgRec *pr, float x, float y, float z) {
+    if (!g_cfg_enabled || g_in_sh_pass || !g_cam_valid || !pr) return;
+    if (gf_abs(g_cam.fx) < 1e-4f || gf_abs(g_cam.fy) < 1e-4f) return;
     float l2 = x * x + y * y + z * z;
     if (l2 < 1e-4f) return;
-    struct ProgRec *pr = prog_slot(prog);
-    int role = pr ? (int)pr->role : -1;
-    int is_sk = pr ? pr->is_skinned : 0;
+    int role = (int)pr->role;
+    int is_sk = pr->is_skinned;
     if (role == ROLE_IGNORE || role == ROLE_SKY) return;
 
-    GLint vp[4] = {0, 0, 0, 0};
-    glGetIntegerv(GL_VIEWPORT, vp);
-    if (vp[2] < 400 || vp[3] < 240 || (g_max_vp_w >= 400 && vp[2] * 2 < g_max_vp_w)) {
+    if (g_vp_w < 400 || g_vp_h < 240 || (g_max_vp_w >= 400 && g_vp_w * 2 < g_max_vp_w)) {
         if (g_sun_skip_logs < 8) {
             g_sun_skip_logs++;
             char smsg[180];
-            snprintf(smsg, sizeof(smsg), "sun-skip(vp) p=%u r=%d sk=%d vp=%dx%d maxw=%d", prog, role, is_sk, vp[2], vp[3], g_max_vp_w);
+            snprintf(smsg, sizeof(smsg), "sun-skip(vp) p=%u r=%d sk=%d vp=%dx%d maxw=%d", prog, role, is_sk, g_vp_w, g_vp_h, g_max_vp_w);
             glog(smsg);
         }
         return;
@@ -2120,11 +2126,31 @@ static void capture_main_light(GLuint prog, float x, float y, float z) {
         }
     }
 
-    float invl = 1.0f / gf_sqrt(l2);
-    float n[3] = { x * invl, y * invl, z * invl };
+    float camrel[16];
+    build_camrel(pr->last_mvp, camrel);
+    float c0[3] = { camrel[0], camrel[1], camrel[2] };
+    float c1[3] = { camrel[4], camrel[5], camrel[6] };
+    float c2[3] = { camrel[8], camrel[9], camrel[10] };
+    float lc0 = gf_dot3(c0, c0), lc1 = gf_dot3(c1, c1), lc2 = gf_dot3(c2, c2);
+    float lmin = lc0 < lc1 ? lc0 : lc1;
+    if (lc2 < lmin) lmin = lc2;
+    float lmax = lc0 > lc1 ? lc0 : lc1;
+    if (lc2 > lmax) lmax = lc2;
+    if (lmin < 1e-6f || lmax > lmin * 2.25f) return;
+
+    float wx = c0[0] * x + c1[0] * y + c2[0] * z;
+    float wy = c0[1] * x + c1[1] * y + c2[1] * z;
+    float wz = c0[2] * x + c1[2] * y + c2[2] * z;
+    float wl2 = wx * wx + wy * wy + wz * wz;
+    if (wl2 < 1e-6f) return;
+    float invw = 1.0f / gf_sqrt(wl2);
+    float n[3] = { wx * invw, wy * invw, wz * invw };
     if (g_sh_auto_flip_neg && n[2] < -0.02f) {
         n[0] = -n[0]; n[1] = -n[1]; n[2] = -n[2];
     }
+
+    float invr = 1.0f / gf_sqrt(l2);
+    float rn[3] = { x * invr, y * invr, z * invr };
 
     int seen = 0;
     for (int i = 0; i < g_light_seen_cnt; i++) {
@@ -2135,11 +2161,35 @@ static void capture_main_light(GLuint prog, float x, float y, float z) {
         g_light_logged = 1;
         GLint fbo = 0;
         glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
-        char msg[220];
+        char msg[240];
         snprintf(msg, sizeof(msg),
-                 "game mainLightDir p=%u r=%d sk=%d vp=%dx%d fbo=%d (%.3f,%.3f,%.3f)",
-                 prog, role, is_sk, vp[2], vp[3], (int)fbo, x, y, z);
+                 "game mainLightDir p=%u r=%d sk=%d vp=%dx%d fbo=%d raw=(%.3f,%.3f,%.3f) wld=(%.3f,%.3f,%.3f)",
+                 prog, role, is_sk, g_vp_w, g_vp_h, (int)fbo, x, y, z, n[0], n[1], n[2]);
         glog(msg);
+    }
+
+    if (g_xf_logs < 12) {
+        int xi = -1;
+        for (int i = 0; i < g_xf_cnt; i++) {
+            if (g_xf_prog[i] == prog) { xi = i; break; }
+        }
+        if (xi < 0 && g_xf_cnt < 8) {
+            xi = g_xf_cnt++;
+            g_xf_prog[xi] = prog;
+            g_xf_last_raw[xi][0] = rn[0];
+            g_xf_last_raw[xi][1] = rn[1];
+            g_xf_last_raw[xi][2] = rn[2];
+        } else if (xi >= 0 && gf_dot3(g_xf_last_raw[xi], rn) < 0.96f) {
+            g_xf_last_raw[xi][0] = rn[0];
+            g_xf_last_raw[xi][1] = rn[1];
+            g_xf_last_raw[xi][2] = rn[2];
+            g_xf_logs++;
+            char xmsg[200];
+            snprintf(xmsg, sizeof(xmsg),
+                     "sun-xform p=%u r=%d raw=(%.3f,%.3f,%.3f) -> wld=(%.3f,%.3f,%.3f)",
+                     prog, role, rn[0], rn[1], rn[2], n[0], n[1], n[2]);
+            glog(xmsg);
+        }
     }
 
     if (!g_vote_has || g_vote_frame != g_frame_id) {
@@ -2179,7 +2229,11 @@ static void hook_Uniform3fv(GLint loc, GLsizei count, const GLfloat *val) {
     if (!g_in_sh_pass && g_cfg_enabled && val && count == 1 && g_cur_prog) {
         struct ProgRec *pr = prog_slot(g_cur_prog);
         if (loc == pr->loc_main_light && pr->loc_main_light >= 0) {
-            capture_main_light(g_cur_prog, val[0], val[1], val[2]);
+            float l2 = val[0] * val[0] + val[1] * val[1] + val[2] * val[2];
+            if (l2 >= 1e-4f) {
+                pr->raw_light[0] = val[0]; pr->raw_light[1] = val[1]; pr->raw_light[2] = val[2];
+                pr->has_raw_light = 1;
+            }
         }
     }
 }
@@ -2189,7 +2243,11 @@ static void hook_Uniform3f(GLint loc, GLfloat x, GLfloat y, GLfloat z) {
     if (!g_in_sh_pass && g_cfg_enabled && g_cur_prog) {
         struct ProgRec *pr = prog_slot(g_cur_prog);
         if (loc == pr->loc_main_light && pr->loc_main_light >= 0) {
-            capture_main_light(g_cur_prog, x, y, z);
+            float l2 = x * x + y * y + z * z;
+            if (l2 >= 1e-4f) {
+                pr->raw_light[0] = x; pr->raw_light[1] = y; pr->raw_light[2] = z;
+                pr->has_raw_light = 1;
+            }
         }
     }
 }
@@ -2399,6 +2457,9 @@ static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
     if (g_vp_w < 400 || g_vp_h < 240) { g_st_sk_vp++; return; }
     if (!g_depth_mask) { g_st_sk_dmask++; return; }
     struct ProgRec *pr = prog_slot(g_cur_prog);
+    if (pr->has_raw_light && pr->has_mvp && pr->is_persp) {
+        capture_main_light(g_cur_prog, pr, pr->raw_light[0], pr->raw_light[1], pr->raw_light[2]);
+    }
     int is_caster = (pr->role == ROLE_WORLD) ||
                     (g_sh_cast_alpha && pr->role == ROLE_ALPHA) ||
                     (g_sh_cast_skin && pr->role == ROLE_WORLD_SKIN && !pr->is_skinned);
