@@ -138,8 +138,8 @@ static float g_sh_bias_scale = 1.60f;
 static int g_sh_size = 2048;
 static float g_sh_range = 75.0f;
 static float g_sh_depth = 260.0f;
-static float g_sh_str = 0.58f;
-static float g_sh_bias = 0.0006f;
+static float g_sh_str = 0.50f;
+static float g_sh_bias = 0.00075f;
 static int g_sh_far_on = 1;
 static int g_sh_far_size = 1024;
 static float g_sh_far_range = 850.0f;
@@ -162,6 +162,8 @@ static float g_tsway_amp = 1.0f;
 static float g_tsway_speed = 1.0f;
 static int g_tsway_min_cnt = 120;
 static int g_tsway_axis = 0;
+static int g_aniso = 8;
+static int g_msaa = 4;
 static uint32_t g_sway_frame = 0xFFFFFFFFu;
 static int g_sway_mat_ok = 0;
 static float g_sway_mat[16];
@@ -598,6 +600,8 @@ static void load_cfg(void) {
             else if (strcmp(k, "train_sway_speed") == 0) g_tsway_speed = strtof(v, NULL);
             else if (strcmp(k, "train_sway_min_cnt") == 0) g_tsway_min_cnt = atoi(v);
             else if (strcmp(k, "train_sway_axis") == 0) g_tsway_axis = atoi(v) != 0;
+            else if (strcmp(k, "aniso") == 0) g_aniso = atoi(v);
+            else if (strcmp(k, "aa_msaa") == 0) g_msaa = atoi(v);
         }
         fclose(f);
     }
@@ -623,14 +627,19 @@ static void load_cfg(void) {
     g_tsway_speed = gf_clamp(g_tsway_speed, 0.2f, 2.5f);
     if (g_tsway_min_cnt < 12) g_tsway_min_cnt = 12;
     if (g_tsway_min_cnt > 5000) g_tsway_min_cnt = 5000;
+    if (g_aniso < 0) g_aniso = 0;
+    if (g_aniso > 16) g_aniso = 16;
+    if (g_msaa < 0) g_msaa = 0;
+    if (g_msaa > 8) g_msaa = 8;
     build_light_mat();
-    char msg[360];
+    char msg[400];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.11 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.12 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias,
              g_fog_on, g_fog_start, g_fog_end, g_fog_density, g_fog_curve,
              g_tsway_on, g_tsway_amp, g_tsway_speed, g_tsway_min_cnt, g_tsway_axis,
+             g_msaa, g_aniso,
              g_sun_dir[0], g_sun_dir[1], g_sun_dir[2]);
     glog(msg);
 }
@@ -1011,8 +1020,11 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "    lowp vec3 dcol = mix(vec3(0.20, 0.35, 1.0), vec3(0.85, 1.0, 0.85), gfxs);\n"
         "    gl_FragColor.rgb = mix(gl_FragColor.rgb, dcol, 0.55);\n"
         "  } else {\n"
-        "    lowp float shMul = mix(1.0 - uGfxShStr, 1.0, gfxs);\n"
-        "    lowp vec3 shTint = mix(vec3(0.90, 0.94, 1.0), vec3(1.0), gfxs);\n"
+        "    lowp float shLum = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));\n"
+        "    lowp float shW = mix(0.28, 1.0, smoothstep(0.06, 0.40, shLum));\n"
+        "    lowp float shEff = uGfxShStr * shW;\n"
+        "    lowp float shMul = mix(1.0 - shEff, 1.0, gfxs);\n"
+        "    lowp vec3 shTint = mix(vec3(0.92, 0.95, 1.0), vec3(1.0), mix(1.0, gfxs, shW));\n"
         "    gl_FragColor.rgb *= shMul * shTint;\n"
         "    if (uGfxFogOn > 0.5 && gl_FragColor.a > 0.004) {\n"
         "      GFX_HP float fD = max(0.0, vGfxFogDist - uGfxFogRange.x) * uGfxFogRange.y;\n"
@@ -2474,6 +2486,127 @@ static void hook_ActiveTexture(GLenum tex) {
     C_ORIG(ActiveTexture, tex);
     if (!g_in_sh_pass) g_active_tex = tex;
 }
+#ifndef GL_TEXTURE_MAX_ANISOTROPY_EXT
+#define GL_TEXTURE_MAX_ANISOTROPY_EXT 0x84FE
+#endif
+#ifndef GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
+#define GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT 0x84FF
+#endif
+#define AF_BIT_WORDS 2048
+
+static void (*g_orig_TexParameteri)(GLenum, GLenum, GLint) = NULL;
+static int g_af_inited = 0;
+static int g_af_ok = 0;
+static float g_af_eff = 1.0f;
+static uint32_t g_af_done[AF_BIT_WORDS];
+static uint32_t g_af_near[AF_BIT_WORDS];
+
+static void init_aniso_once(void) {
+    if (g_af_inited) return;
+    const char *ext = (const char *)glGetString(GL_EXTENSIONS);
+    if (!ext) return;
+    g_af_inited = 1;
+    if (g_aniso > 1 && strstr(ext, "GL_EXT_texture_filter_anisotropic")) {
+        GLfloat max_a = 1.0f;
+        glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &max_a);
+        g_af_eff = gf_clamp((float)g_aniso, 1.0f, (float)max_a);
+        g_af_ok = (g_af_eff > 1.05f);
+        char amsg[128];
+        snprintf(amsg, sizeof(amsg), "aniso-init ok=%d max=%.1f use=%.1f", g_af_ok, (float)max_a, g_af_eff);
+        glog(amsg);
+    } else {
+        char amsg[96];
+        snprintf(amsg, sizeof(amsg), "aniso-init ok=0 req=%d", g_aniso);
+        glog(amsg);
+    }
+}
+
+static void hook_TexParameteri(GLenum target, GLenum pname, GLint param) {
+    if (g_orig_TexParameteri) g_orig_TexParameteri(target, pname, param);
+    else glTexParameteri(target, pname, param);
+    if (!g_cfg_enabled || g_in_sh_pass || target != GL_TEXTURE_2D || pname != GL_TEXTURE_MIN_FILTER) return;
+    GLuint tex = (g_active_tex >= GL_TEXTURE0 && g_active_tex < GL_TEXTURE0 + 8)
+                 ? g_bound_tex[g_active_tex - GL_TEXTURE0] : 0;
+    if (!tex || tex == g_sh_tex || tex == g_sh_far_tex || tex >= AF_BIT_WORDS * 32u) return;
+    if (param == GL_NEAREST) {
+        g_af_near[tex >> 5] |= (1u << (tex & 31));
+        if (g_af_ok && (g_af_done[tex >> 5] & (1u << (tex & 31)))) {
+            g_af_done[tex >> 5] &= ~(1u << (tex & 31));
+            glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 1.0f);
+        }
+    } else if (param == GL_LINEAR_MIPMAP_LINEAR || param == GL_LINEAR_MIPMAP_NEAREST ||
+               param == GL_NEAREST_MIPMAP_LINEAR || param == GL_NEAREST_MIPMAP_NEAREST) {
+        g_af_near[tex >> 5] &= ~(1u << (tex & 31));
+        init_aniso_once();
+        if (g_af_ok) {
+            g_af_done[tex >> 5] |= (1u << (tex & 31));
+            glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, g_af_eff);
+        }
+    }
+}
+
+typedef unsigned int GfxEGLBoolean;
+typedef int32_t GfxEGLint;
+typedef void *GfxEGLDisplay;
+typedef void *GfxEGLConfig;
+typedef void *GfxEGLSurface;
+#define GFX_EGL_SAMPLE_BUFFERS 0x3032
+#define GFX_EGL_SAMPLES        0x3031
+#define GFX_EGL_NONE           0x3038
+
+static GfxEGLBoolean (*g_orig_eglChooseConfig)(GfxEGLDisplay, const GfxEGLint *, GfxEGLConfig *, GfxEGLint, GfxEGLint *) = NULL;
+static GfxEGLBoolean (*g_orig_eglSwapBuffers)(GfxEGLDisplay, GfxEGLSurface) = NULL;
+static int g_egl_cfg_logs = 0;
+static int g_egl_swap_cnt = 0;
+
+static GfxEGLBoolean hook_eglChooseConfig(GfxEGLDisplay dpy, const GfxEGLint *attrib_list,
+                                          GfxEGLConfig *configs, GfxEGLint config_size,
+                                          GfxEGLint *num_config) {
+    if (!g_orig_eglChooseConfig) return 0;
+    if (g_cfg_enabled && g_msaa > 0 && attrib_list && num_config) {
+        GfxEGLint tries[2] = { g_msaa, (g_msaa > 2) ? 2 : 0 };
+        for (int ti = 0; ti < 2; ti++) {
+            int smp = tries[ti];
+            if (smp <= 0) continue;
+            GfxEGLint buf[64];
+            int n = 0;
+            for (int i = 0; i < 56 && attrib_list[i] != GFX_EGL_NONE; i += 2) {
+                if (attrib_list[i] == GFX_EGL_SAMPLE_BUFFERS || attrib_list[i] == GFX_EGL_SAMPLES) continue;
+                buf[n++] = attrib_list[i];
+                buf[n++] = attrib_list[i + 1];
+            }
+            buf[n++] = GFX_EGL_SAMPLE_BUFFERS; buf[n++] = 1;
+            buf[n++] = GFX_EGL_SAMPLES;        buf[n++] = smp;
+            buf[n++] = GFX_EGL_NONE;
+            *num_config = 0;
+            GfxEGLBoolean ok = g_orig_eglChooseConfig(dpy, buf, configs, config_size, num_config);
+            if (ok && *num_config > 0) {
+                if (g_egl_cfg_logs < 4) {
+                    g_egl_cfg_logs++;
+                    char emsg[128];
+                    snprintf(emsg, sizeof(emsg), "aa-msaa chosen samples=%d cfg_n=%d", smp, (int)*num_config);
+                    glog(emsg);
+                }
+                return ok;
+            }
+        }
+    }
+    GfxEGLBoolean ok = g_orig_eglChooseConfig(dpy, attrib_list, configs, config_size, num_config);
+    if (g_egl_cfg_logs < 4) {
+        g_egl_cfg_logs++;
+        char emsg[128];
+        snprintf(emsg, sizeof(emsg), "aa-msaa fallback orig ok=%d n=%d", (int)ok, num_config ? (int)*num_config : -1);
+        glog(emsg);
+    }
+    return ok;
+}
+
+static GfxEGLBoolean hook_eglSwapBuffers(GfxEGLDisplay dpy, GfxEGLSurface surf) {
+    g_egl_swap_cnt++;
+    if (g_egl_swap_cnt == 1) glog("aa-probe eglSwapBuffers hooked & active");
+    return g_orig_eglSwapBuffers ? g_orig_eglSwapBuffers(dpy, surf) : 0;
+}
+
 static void hook_BindTexture(GLenum target, GLuint tex) {
     C_ORIG(BindTexture, target, tex);
     if (!g_in_sh_pass && target == GL_TEXTURE_2D) {
@@ -2481,6 +2614,16 @@ static void hook_BindTexture(GLenum target, GLuint tex) {
             g_bound_tex[g_active_tex - GL_TEXTURE0] = tex;
         if (g_active_tex == GL_TEXTURE7 && tex != g_sh_tex)
             g_tex7_dirty = 1;
+        if (g_cfg_enabled && g_aniso > 1 && tex > 0 && tex != g_sh_tex && tex != g_sh_far_tex &&
+            tex < AF_BIT_WORDS * 32u &&
+            !(g_af_done[tex >> 5] & (1u << (tex & 31))) &&
+            !(g_af_near[tex >> 5] & (1u << (tex & 31)))) {
+            init_aniso_once();
+            if (g_af_ok) {
+                g_af_done[tex >> 5] |= (1u << (tex & 31));
+                glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, g_af_eff);
+            }
+        }
     }
 }
 static void hook_Viewport(GLint x, GLint y, GLsizei w, GLsizei h) {
@@ -2728,8 +2871,12 @@ struct TObjRec {
     GLsizei count;
     int role;
     float org[3];
+    float last_dx[3];
+    int has_dx;
     float ema_vel[3];
     float ema_spd;
+    float last_rv[3];
+    float last_rv_spd;
     int conf;
     int used;
 };
@@ -2822,7 +2969,8 @@ static void tsway_build_groups(int prev, int np) {
     g_tgrp_prev_cnt = g_tgrp_cnt;
     for (int k = 0; k < g_tgrp_prev_cnt; k++) g_tgrp_prev[k].used = 0;
     g_tgrp_cnt = 0;
-    if (!g_ts_cam_ok) return;
+    if (!g_ts_cam_ok || np <= 0) return;
+    if (np > TSWAY_CAP) np = TSWAY_CAP;
 
     int picked[TSWAY_CAP];
     memset(picked, 0, (size_t)np * sizeof(int));
@@ -2835,7 +2983,8 @@ static void tsway_build_groups(int prev, int np) {
             struct TObjRec *o = &g_tobj[prev][i];
             if (o->vbo == 0 || o->count < g_tsway_min_cnt) continue;
             if (o->role == ROLE_IGNORE || o->role == ROLE_SKY) continue;
-            if (o->conf < 4 || o->ema_spd < 0.025f || o->ema_spd > 3.5f) continue;
+            if (o->conf < 6 || o->last_rv_spd <= 0.030f) continue;
+            if (o->ema_spd < 0.035f || o->ema_spd > 3.5f) continue;
             float d2 = o->org[0] * o->org[0] + o->org[1] * o->org[1] + o->org[2] * o->org[2];
             if (d2 > 25600.0f) continue;
             if (o->count > best_cnt) {
@@ -2859,7 +3008,7 @@ static void tsway_build_groups(int prev, int np) {
                 float dvx = sd->ema_vel[0] - g->ema_vel[0];
                 float dvy = sd->ema_vel[1] - g->ema_vel[1];
                 float dvz = sd->ema_vel[2] - g->ema_vel[2];
-                float tol = 0.08f + 0.35f * g->ema_spd;
+                float tol = 0.06f + 0.30f * g->ema_spd;
                 if (dvx * dvx + dvy * dvy + dvz * dvz < tol * tol) {
                     merged = 1;
                     break;
@@ -2880,8 +3029,8 @@ static void tsway_build_groups(int prev, int np) {
         g->used = 0;
 
         float hlen = gf_sqrt(g->ema_vel[0] * g->ema_vel[0] + g->ema_vel[1] * g->ema_vel[1]);
-        float cur_dx = (hlen > 0.015f) ? (g->ema_vel[0] / hlen) : 1.0f;
-        float cur_dy = (hlen > 0.015f) ? (g->ema_vel[1] / hlen) : 0.0f;
+        float cur_dx = (hlen > 0.02f) ? (g->ema_vel[0] / hlen) : 1.0f;
+        float cur_dy = (hlen > 0.02f) ? (g->ema_vel[1] / hlen) : 0.0f;
 
         int match_p = -1;
         float best_pd2 = 16.0f;
@@ -2900,7 +3049,7 @@ static void tsway_build_groups(int prev, int np) {
             struct TGrpRec *pg = &g_tgrp_prev[match_p];
             pg->used = 1;
             g->ph = pg->ph;
-            if (hlen > 0.015f) {
+            if (hlen > 0.02f) {
                 if (cur_dx * pg->d_hat[0] + cur_dy * pg->d_hat[1] < 0.0f) {
                     cur_dx = -cur_dx;
                     cur_dy = -cur_dy;
@@ -2921,8 +3070,8 @@ static void tsway_build_groups(int prev, int np) {
             g->d_hat[1] = cur_dy;
         }
 
-        float spd_t = gf_clamp((g->ema_spd - 0.02f) / 0.30f, 0.0f, 1.0f);
-        float conf_t = gf_clamp((float)(g->conf - 3) / 6.0f, 0.0f, 1.0f);
+        float spd_t = gf_clamp((g->ema_spd - 0.025f) / 0.30f, 0.0f, 1.0f);
+        float conf_t = gf_clamp((float)(g->conf - 5) / 6.0f, 0.0f, 1.0f);
         float w = spd_t * conf_t * gf_clamp(g_tsway_amp, 0.0f, 2.5f);
         float t = get_time_sec() * g_tsway_speed;
         float ph = g->ph;
@@ -2946,7 +3095,8 @@ static void tsway_build_groups(int prev, int np) {
 
 static void tsway_begin_frame(void) {
     int prev = g_tobj_cur;
-    int use_far = (g_ts_far_cnt >= 9);
+    int np = g_tobj_cnt[prev];
+    int use_far = (g_ts_far_cnt >= 5);
     int n = use_far ? g_ts_far_cnt : g_ts_smp_cnt;
     if (n >= 5) {
         float ax[TSWAY_SMP], ay[TSWAY_SMP], az[TSWAY_SMP];
@@ -2958,7 +3108,7 @@ static void tsway_begin_frame(void) {
         float mx = ts_med(ax, n);
         float my = ts_med(ay, n);
         float mz = ts_med(az, n);
-        if (mx * mx + my * my + mz * mz < 9.0f) {
+        if (mx * mx + my * my + mz * mz < 16.0f) {
             g_ts_cam_d[0] = mx; g_ts_cam_d[1] = my; g_ts_cam_d[2] = mz;
             g_ts_cam_ok = 1;
         } else {
@@ -2970,7 +3120,54 @@ static void tsway_begin_frame(void) {
         g_ts_cam_ok = 0;
     }
 
-    int np = g_tobj_cnt[prev];
+    /* Zero-lag evaluation: last_dx and g_ts_cam_d are from the exact same frame */
+    for (int i = 0; i < np; i++) {
+        struct TObjRec *o = &g_tobj[prev][i];
+        if (!g_ts_cam_ok || !o->has_dx) {
+            o->ema_vel[0] = o->ema_vel[1] = o->ema_vel[2] = 0.0f;
+            o->ema_spd = 0.0f;
+            o->last_rv[0] = o->last_rv[1] = o->last_rv[2] = 0.0f;
+            o->last_rv_spd = 0.0f;
+            o->conf = 0;
+            continue;
+        }
+        float rx = o->last_dx[0] - g_ts_cam_d[0];
+        float ry = o->last_dx[1] - g_ts_cam_d[1];
+        float rz = o->last_dx[2] - g_ts_cam_d[2];
+        float rv = gf_sqrt(rx * rx + ry * ry + rz * rz);
+        o->last_rv[0] = rx; o->last_rv[1] = ry; o->last_rv[2] = rz;
+        o->last_rv_spd = rv;
+
+        if (rv > 0.030f && rv < 3.5f) {
+            if (o->conf >= 2 && o->ema_spd > 0.030f) {
+                float dot = (rx * o->ema_vel[0] + ry * o->ema_vel[1] + rz * o->ema_vel[2]) / (rv * o->ema_spd);
+                if (dot < 0.25f) {
+                    o->conf = 1;
+                    o->ema_vel[0] = rx; o->ema_vel[1] = ry; o->ema_vel[2] = rz;
+                } else {
+                    o->conf = (o->conf + 2 > 14) ? 14 : (o->conf + 2);
+                    o->ema_vel[0] = o->ema_vel[0] * 0.70f + rx * 0.30f;
+                    o->ema_vel[1] = o->ema_vel[1] * 0.70f + ry * 0.30f;
+                    o->ema_vel[2] = o->ema_vel[2] * 0.70f + rz * 0.30f;
+                }
+            } else {
+                o->conf = (o->conf + 2 > 14) ? 14 : (o->conf + 2);
+                o->ema_vel[0] = rx; o->ema_vel[1] = ry; o->ema_vel[2] = rz;
+            }
+            o->ema_spd = gf_sqrt(o->ema_vel[0] * o->ema_vel[0] +
+                                 o->ema_vel[1] * o->ema_vel[1] +
+                                 o->ema_vel[2] * o->ema_vel[2]);
+        } else {
+            o->conf = (rv <= 0.020f) ? 0 : ((o->conf >= 3) ? (o->conf - 3) : 0);
+            o->ema_vel[0] *= 0.40f;
+            o->ema_vel[1] *= 0.40f;
+            o->ema_vel[2] *= 0.40f;
+            o->ema_spd = gf_sqrt(o->ema_vel[0] * o->ema_vel[0] +
+                                 o->ema_vel[1] * o->ema_vel[1] +
+                                 o->ema_vel[2] * o->ema_vel[2]);
+        }
+    }
+
     tsway_build_groups(prev, np);
 
     for (int i = 0; i < TSWAY_BK; i++) g_tobj_head[i] = -1;
@@ -3014,13 +3211,13 @@ static int tsway_apply_before_draw(GLenum mode, GLsizei count, unsigned long idx
 
     unsigned int h = ts_hash(vbo, count, idx_k);
     int best_i = -1;
-    float best_d2 = 25.0f;
+    float best_d2 = 9.0f;
     for (int i = g_tobj_head[h]; i >= 0; i = g_tobj_next[i]) {
         struct TObjRec *pv = &g_tobj[prev][i];
-        if (pv->used || pv->vbo != vbo || pv->count != count || pv->idx != idx_k) continue;
-        float px = pv->org[0] + g_ts_cam_d[0];
-        float py = pv->org[1] + g_ts_cam_d[1];
-        float pz = pv->org[2] + g_ts_cam_d[2];
+        if (pv->used || pv->vbo != vbo || pv->count != count || pv->idx != idx_k || pv->role != pr->role) continue;
+        float px = pv->org[0] + (g_ts_cam_ok ? g_ts_cam_d[0] : 0.0f) + pv->ema_vel[0];
+        float py = pv->org[1] + (g_ts_cam_ok ? g_ts_cam_d[1] : 0.0f) + pv->ema_vel[1];
+        float pz = pv->org[2] + (g_ts_cam_ok ? g_ts_cam_d[2] : 0.0f) + pv->ema_vel[2];
         float ex = org[0] - px, ey = org[1] - py, ez = org[2] - pz;
         float e2 = ex * ex + ey * ey + ez * ez;
         if (e2 < best_d2) { best_d2 = e2; best_i = i; }
@@ -3036,8 +3233,12 @@ static int tsway_apply_before_draw(GLenum mode, GLsizei count, unsigned long idx
     rec->used = 0;
 
     if (best_i < 0) {
+        rec->has_dx = 0;
+        rec->last_dx[0] = rec->last_dx[1] = rec->last_dx[2] = 0.0f;
         rec->ema_vel[0] = rec->ema_vel[1] = rec->ema_vel[2] = 0.0f;
         rec->ema_spd = 0.0f;
+        rec->last_rv[0] = rec->last_rv[1] = rec->last_rv[2] = 0.0f;
+        rec->last_rv_spd = 0.0f;
         rec->conf = 0;
         return 0;
     }
@@ -3047,61 +3248,58 @@ static int tsway_apply_before_draw(GLenum mode, GLsizei count, unsigned long idx
     float dx = org[0] - pv->org[0];
     float dy = org[1] - pv->org[1];
     float dz = org[2] - pv->org[2];
+    rec->last_dx[0] = dx; rec->last_dx[1] = dy; rec->last_dx[2] = dz;
+    rec->has_dx = 1;
+    /* Carry over zero-lag velocity from prev frame */
+    rec->ema_vel[0] = pv->ema_vel[0]; rec->ema_vel[1] = pv->ema_vel[1]; rec->ema_vel[2] = pv->ema_vel[2];
+    rec->ema_spd = pv->ema_spd;
+    rec->last_rv[0] = pv->last_rv[0]; rec->last_rv[1] = pv->last_rv[1]; rec->last_rv[2] = pv->last_rv[2];
+    rec->last_rv_spd = pv->last_rv_spd;
+    rec->conf = pv->conf;
+
     if (count >= g_tsway_min_cnt && pr->role == ROLE_WORLD && g_ts_smp_cnt < TSWAY_SMP) {
         g_ts_smp[g_ts_smp_cnt][0] = dx;
         g_ts_smp[g_ts_smp_cnt][1] = dy;
         g_ts_smp[g_ts_smp_cnt][2] = dz;
         g_ts_smp_cnt++;
     }
-    if (dist > 25.0f && count >= g_tsway_min_cnt && pr->role == ROLE_WORLD && g_ts_far_cnt < TSWAY_SMP) {
+    if (dist > 30.0f && count >= g_tsway_min_cnt && pr->role == ROLE_WORLD && g_ts_far_cnt < TSWAY_SMP) {
         g_ts_far_smp[g_ts_far_cnt][0] = dx;
         g_ts_far_smp[g_ts_far_cnt][1] = dy;
         g_ts_far_smp[g_ts_far_cnt][2] = dz;
         g_ts_far_cnt++;
     }
 
-    if (!g_ts_cam_ok) {
-        rec->ema_vel[0] = rec->ema_vel[1] = rec->ema_vel[2] = 0.0f;
-        rec->ema_spd = 0.0f;
-        rec->conf = 0;
-        return 0;
-    }
-
-    float rx = dx - g_ts_cam_d[0];
-    float ry = dy - g_ts_cam_d[1];
-    float rz = dz - g_ts_cam_d[2];
-    float rel_spd = gf_sqrt(rx * rx + ry * ry + rz * rz);
-    if (rel_spd > 0.025f && rel_spd < 3.5f) {
-        rec->conf = (pv->conf + 2 > 12) ? 12 : (pv->conf + 2);
-        rec->ema_vel[0] = pv->ema_vel[0] * 0.72f + rx * 0.28f;
-        rec->ema_vel[1] = pv->ema_vel[1] * 0.72f + ry * 0.28f;
-        rec->ema_vel[2] = pv->ema_vel[2] * 0.72f + rz * 0.28f;
-        rec->ema_spd = pv->ema_spd * 0.72f + rel_spd * 0.28f;
-    } else {
-        rec->conf = (pv->conf > 0) ? (pv->conf - 1) : 0;
-        rec->ema_vel[0] = pv->ema_vel[0] * 0.85f;
-        rec->ema_vel[1] = pv->ema_vel[1] * 0.85f;
-        rec->ema_vel[2] = pv->ema_vel[2] * 0.85f;
-        rec->ema_spd = pv->ema_spd * 0.85f;
-    }
-
-    if (rec->conf < 2 || g_tgrp_cnt <= 0 || dist > 165.0f) return 0;
+    if (!g_ts_cam_ok || g_tgrp_cnt <= 0 || dist > 165.0f) return 0;
+    if (rec->conf < 4 || rec->last_rv_spd <= 0.030f || rec->ema_spd <= 0.030f) return 0;
 
     int best_g = -1;
-    float best_gd2 = 144.0f; /* 12m radius XY */
+    float best_gd2 = 110.25f; /* 10.5m radius XY */
+    float best_dot = 0.0f;
     for (int k = 0; k < g_tgrp_cnt; k++) {
         struct TGrpRec *g = &g_tgrp[k];
         float ex = org[0] - g->P[0];
         float ey = org[1] - g->P[1];
         float ez = org[2] - g->P[2];
         float gd2 = ex * ex + ey * ey;
-        if (gd2 >= best_gd2 || gf_abs(ez) > 6.0f) continue;
+        if (gd2 >= best_gd2 || gf_abs(ez) > 5.0f) continue;
+        float spd_diff = gf_abs(rec->ema_spd - g->ema_spd);
+        if (spd_diff > 0.05f + 0.30f * g->ema_spd) continue;
+        float rv_dot = (rec->last_rv[0] * g->ema_vel[0] +
+                        rec->last_rv[1] * g->ema_vel[1] +
+                        rec->last_rv[2] * g->ema_vel[2]) / (rec->last_rv_spd * g->ema_spd);
+        if (rv_dot < 0.78f) continue;
+        float ev_dot = (rec->ema_vel[0] * g->ema_vel[0] +
+                        rec->ema_vel[1] * g->ema_vel[1] +
+                        rec->ema_vel[2] * g->ema_vel[2]) / (rec->ema_spd * g->ema_spd);
+        if (ev_dot < 0.80f) continue;
         float dvx = rec->ema_vel[0] - g->ema_vel[0];
         float dvy = rec->ema_vel[1] - g->ema_vel[1];
         float dvz = rec->ema_vel[2] - g->ema_vel[2];
-        float tol = 0.08f + 0.45f * g->ema_spd;
+        float tol = 0.06f + 0.32f * g->ema_spd;
         if (dvx * dvx + dvy * dvy + dvz * dvz <= tol * tol) {
             best_gd2 = gd2;
+            best_dot = rv_dot;
             best_g = k;
         }
     }
@@ -3163,10 +3361,11 @@ static int tsway_apply_before_draw(GLenum mode, GLsizei count, unsigned long idx
         g_ts_child_logs < 16 && (g_frame_id - g_ts_last_child_f) >= 20) {
         g_ts_child_logs++;
         g_ts_last_child_f = g_frame_id;
-        char cmsg[220];
+        char cmsg[240];
         snprintf(cmsg, sizeof(cmsg),
-                 "tsway-child p=%u r=%d cnt=%d vbo=%u d_grp=%.1f rel=%.3f roll=%.2fdeg",
-                 pr->prog, pr->role, (int)count, vbo, gf_sqrt(best_gd2), rel_spd, g->roll * 57.2958f);
+                 "tsway-child p=%u r=%d cnt=%d vbo=%u d_grp=%.1f rv=%.3f dot=%.2f roll=%.2fdeg",
+                 pr->prog, pr->role, (int)count, vbo, gf_sqrt(best_gd2),
+                 rec->last_rv_spd, best_dot, g->roll * 57.2958f);
         glog(cmsg);
     }
     return 1;
@@ -3300,6 +3499,9 @@ static int try_install(int wait_modern) {
         { "glDeleteBuffers",              (void *)hook_DeleteBuffers,              (void **)&g_orig_DeleteBuffers },
         { "glActiveTexture",              (void *)hook_ActiveTexture,              (void **)&g_orig_ActiveTexture },
         { "glBindTexture",                (void *)hook_BindTexture,                (void **)&g_orig_BindTexture },
+        { "glTexParameteri",              (void *)hook_TexParameteri,              (void **)&g_orig_TexParameteri },
+        { "eglChooseConfig",              (void *)hook_eglChooseConfig,              (void **)&g_orig_eglChooseConfig },
+        { "eglSwapBuffers",               (void *)hook_eglSwapBuffers,               (void **)&g_orig_eglSwapBuffers },
         { "glViewport",                   (void *)hook_Viewport,                   (void **)&g_orig_Viewport },
         { "glEnable",                     (void *)hook_Enable,                     (void **)&g_orig_Enable },
         { "glDisable",                    (void *)hook_Disable,                    (void **)&g_orig_Disable },
