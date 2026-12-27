@@ -138,12 +138,12 @@ static float g_sh_bias_scale = 1.60f;
 static int g_sh_size = 2048;
 static float g_sh_range = 75.0f;
 static float g_sh_depth = 260.0f;
-static float g_sh_str = 0.45f;
+static float g_sh_str = 0.42f;
 static float g_sh_bias = 0.00140f;
 static int g_sh_far_on = 1;
 static int g_sh_far_size = 1024;
-static float g_sh_far_range = 850.0f;
-static float g_sh_far_depth = 1400.0f;
+static float g_sh_far_range = 320.0f;
+static float g_sh_far_depth = 640.0f;
 static float g_sh_far_focus = 0.66f;
 static int g_fog_on = 1;
 static float g_fog_start = 80.0f;
@@ -164,16 +164,21 @@ static int g_tsway_min_cnt = 120;
 static int g_tsway_axis = 0;
 static int g_aniso = 8;
 static int g_msaa = 4;
-static float g_gi_str = 0.55f;
-static float g_scat_str = 0.50f;
-static float g_grade_str = 0.65f;
-static float g_sh_lift = 0.35f;
+static float g_gi_str = 0.12f;
+static float g_scat_str = 0.25f;
+static float g_grade_str = 0.00f;
+static float g_sh_lift = 0.00f;
 static int g_sh_skip_alpha_nocut = 0;
 static int g_sh_obj_dp = 1;
-static float g_spec_str = 0.72f;
+static float g_spec_str = 0.48f;
 static float g_spec_gloss = 0.55f;
-static float g_fres_str = 0.62f;
-static float g_ice_grade = 0.70f;
+static float g_fres_str = 0.22f;
+static float g_ice_grade = 0.00f;
+static float g_brightness = 1.00f;
+static float g_contrast = 1.06f;
+static float g_gamma = 1.00f;
+static float g_saturation = 1.08f;
+static time_t g_cfg_mtime = 0;
 static uint32_t g_sway_frame = 0xFFFFFFFFu;
 static int g_sway_mat_ok = 0;
 static float g_sway_mat[16];
@@ -302,6 +307,7 @@ struct ProgRec {
     GLint loc_rt_fx;
     GLint loc_nmat;
     GLint loc_refl_fx;
+    GLint loc_color_fx;
     int uv_queried;
     GLint loc_uv;
     GLint loc_diff;
@@ -644,6 +650,10 @@ static void load_cfg(void) {
             else if (strcmp(k, "spec_gloss") == 0) g_spec_gloss = strtof(v, NULL);
             else if (strcmp(k, "fresnel_str") == 0) g_fres_str = strtof(v, NULL);
             else if (strcmp(k, "ice_grade") == 0) g_ice_grade = strtof(v, NULL);
+            else if (strcmp(k, "brightness") == 0) g_brightness = strtof(v, NULL);
+            else if (strcmp(k, "contrast") == 0) g_contrast = strtof(v, NULL);
+            else if (strcmp(k, "gamma") == 0) g_gamma = strtof(v, NULL);
+            else if (strcmp(k, "saturation") == 0) g_saturation = strtof(v, NULL);
         }
         fclose(f);
     }
@@ -681,17 +691,26 @@ static void load_cfg(void) {
     g_spec_gloss = gf_clamp(g_spec_gloss, 0.0f, 1.0f);
     g_fres_str = gf_clamp(g_fres_str, 0.0f, 2.0f);
     g_ice_grade = gf_clamp(g_ice_grade, 0.0f, 1.5f);
+    g_brightness = gf_clamp(g_brightness, 0.40f, 2.00f);
+    g_contrast = gf_clamp(g_contrast, 0.50f, 1.80f);
+    g_gamma = gf_clamp(g_gamma, 0.50f, 2.00f);
+    g_saturation = gf_clamp(g_saturation, 0.00f, 2.00f);
     build_light_mat();
-    char msg[520];
+    {
+        struct stat st_cfg;
+        if (stat(CFG_PATH, &st_cfg) == 0) g_cfg_mtime = st_cfg.st_mtime;
+    }
+    char msg[560];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.14 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) sun=(%.2f,%.2f,%.2f) ===",
-             g_shadow_mode, g_sh_size, g_sh_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
+             "=== TrainzGfx v2.15 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
+             g_shadow_mode, g_sh_size, g_sh_range, g_sh_far_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sh_poly_f, g_sh_poly_u, g_sh_obj_dp,
              g_fog_on, g_fog_start, g_fog_end, g_fog_density, g_fog_curve,
              g_tsway_on, g_tsway_amp, g_tsway_speed, g_tsway_min_cnt, g_tsway_axis,
              g_msaa, g_aniso,
              g_gi_str, g_scat_str, g_grade_str, g_sh_lift, g_sh_skip_alpha_nocut,
              g_spec_str, g_spec_gloss, g_fres_str, g_ice_grade,
+             g_brightness, g_contrast, g_gamma, g_saturation,
              g_sun_dir[0], g_sun_dir[1], g_sun_dir[2]);
     glog(msg);
 }
@@ -1003,6 +1022,7 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "uniform GFX_HP vec3 uGfxSunDir;\n"
         "uniform lowp vec4 uGfxRtFx;\n"
         "uniform lowp vec4 uGfxReflFx;\n"
+        "uniform lowp vec4 uGfxColor;\n"
         "varying GFX_HP vec3 vGfxShadowPos;\n"
         "varying GFX_HP vec3 vGfxShadowPosFar;\n"
         "varying GFX_HP float vGfxFogDist;\n"
@@ -1013,58 +1033,50 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "  GFX_HP float sd = gfxUnpackD(texture2D(smap, uv).xy);\n"
         "  return (refD > sd) ? 0.0 : 1.0;\n"
         "}\n"
+        "GFX_HP float gfxBilinS(sampler2D smap, GFX_HP vec2 uv, GFX_HP float refD, GFX_HP float texel){\n"
+        "  GFX_HP vec2 p = uv / texel - vec2(0.5);\n"
+        "  GFX_HP vec2 f = fract(p);\n"
+        "  GFX_HP vec2 b = (floor(p) + vec2(0.5)) * texel;\n"
+        "  GFX_HP float t00 = gfxTapS(smap, b, refD);\n"
+        "  GFX_HP float t10 = gfxTapS(smap, b + vec2(texel, 0.0), refD);\n"
+        "  GFX_HP float t01 = gfxTapS(smap, b + vec2(0.0, texel), refD);\n"
+        "  GFX_HP float t11 = gfxTapS(smap, b + vec2(texel, texel), refD);\n"
+        "  return mix(mix(t00, t10, f.x), mix(t01, t11, f.x), f.y);\n"
+        "}\n"
         "lowp float gfxShadow(){\n"
+        "  if (uGfxShadowOn < 0.5) return 1.0;\n"
         "  GFX_HP vec3 sp = vGfxShadowPos;\n"
         "  GFX_HP vec3 spF = vGfxShadowPosFar;\n"
-        "  GFX_HP vec2 dzN = vec2(0.0);\n"
-        "  GFX_HP vec2 dzF = vec2(0.0);\n"
-        "#if defined(GL_OES_standard_derivatives) && defined(GL_FRAGMENT_PRECISION_HIGH)\n"
-        "  GFX_HP vec3 dpx = dFdx(sp);\n"
-        "  GFX_HP vec3 dpy = dFdy(sp);\n"
-        "  GFX_HP float det = dpx.x * dpy.y - dpx.y * dpy.x;\n"
-        "  if (abs(det) > 1e-12) {\n"
-        "    GFX_HP float inv = 1.0 / det;\n"
-        "    dzN = clamp(vec2(dpy.y * dpx.z - dpx.y * dpy.z, -dpy.x * dpx.z + dpx.x * dpy.z) * inv, vec2(-6.0), vec2(6.0));\n"
+        "  GFX_HP float nBiasMul = 1.35;\n"
+        "  mediump float nl2 = dot(vGfxWNorm, vGfxWNorm);\n"
+        "  if (nl2 > 1e-4) {\n"
+        "    mediump vec3 wn = vGfxWNorm / sqrt(nl2);\n"
+        "    GFX_HP float ndl = clamp(dot(wn, uGfxSunDir), 0.0, 1.0);\n"
+        "    nBiasMul = 0.75 + 1.65 * (1.0 - ndl);\n"
         "  }\n"
-        "  GFX_HP vec3 dpxF = dFdx(spF);\n"
-        "  GFX_HP vec3 dpyF = dFdy(spF);\n"
-        "  GFX_HP float detF = dpxF.x * dpyF.y - dpxF.y * dpyF.x;\n"
-        "  if (abs(detF) > 1e-12) {\n"
-        "    GFX_HP float invF = 1.0 / detF;\n"
-        "    dzF = clamp(vec2(dpyF.y * dpxF.z - dpxF.y * dpyF.z, -dpyF.x * dpxF.z + dpxF.x * dpyF.z) * invF, vec2(-6.0), vec2(6.0));\n"
+        "  GFX_HP float inN = (sp.x > 0.006 && sp.x < 0.994 && sp.y > 0.006 && sp.y < 0.994 && sp.z > 0.001 && sp.z < 0.999) ? 1.0 : 0.0;\n"
+        "  GFX_HP float wN = 0.0;\n"
+        "  if (inN > 0.5) {\n"
+        "    GFX_HP float ex = min(sp.x, 1.0 - sp.x);\n"
+        "    GFX_HP float ey = min(sp.y, 1.0 - sp.y);\n"
+        "    wN = smoothstep(0.0, 0.18, min(ex, ey));\n"
         "  }\n"
-        "#endif\n"
-        "  if (uGfxShadowOn < 0.5) return 1.0;\n"
-        "  GFX_HP float litF = 1.0;\n"
-        "  GFX_HP float wF = 0.0;\n"
-        "  if (uGfxShadowFarOn > 0.5 && spF.x > 0.004 && spF.x < 0.996 && spF.y > 0.004 && spF.y < 0.996 && spF.z > 0.001 && spF.z < 0.999) {\n"
-        "    GFX_HP float sBF = clamp((abs(dzF.x) + abs(dzF.y)) * uGfxTexelFar * 2.40, 0.0, 0.0300);\n"
-        "    GFX_HP vec2 dzFt = clamp(dzF, vec2(-2.5), vec2(2.5));\n"
-        "    GFX_HP float rDF = spF.z - (uGfxBiasFar + sBF);\n"
-        "    GFX_HP float oF = uGfxTexelFar * 0.75;\n"
-        "    litF = gfxTapS(uGfxShadowMapFar, spF.xy, rDF) * 0.52\n"
-        "      + (gfxTapS(uGfxShadowMapFar, spF.xy + vec2(oF, oF), rDF + clamp(dot(vec2(oF, oF), dzFt), -0.0022, 0.0022))\n"
-        "       + gfxTapS(uGfxShadowMapFar, spF.xy + vec2(-oF, oF), rDF + clamp(dot(vec2(-oF, oF), dzFt), -0.0022, 0.0022))\n"
-        "       + gfxTapS(uGfxShadowMapFar, spF.xy + vec2(oF, -oF), rDF + clamp(dot(vec2(oF, -oF), dzFt), -0.0022, 0.0022))\n"
-        "       + gfxTapS(uGfxShadowMapFar, spF.xy + vec2(-oF, -oF), rDF + clamp(dot(vec2(-oF, -oF), dzFt), -0.0022, 0.0022))) * 0.12;\n"
+        "  GFX_HP float farOut = 1.0;\n"
+        "  GFX_HP float dFadeF = 1.0 - smoothstep(180.0, 300.0, vGfxFogDist);\n"
+        "  if (wN < 0.995 && dFadeF > 0.005 && uGfxShadowFarOn > 0.5 &&\n"
+        "      spF.x > 0.008 && spF.x < 0.992 && spF.y > 0.008 && spF.y < 0.992 && spF.z > 0.001 && spF.z < 0.999) {\n"
+        "    GFX_HP float rDF = spF.z - (uGfxBiasFar * clamp(nBiasMul, 0.75, 1.80));\n"
+        "    GFX_HP float litF = gfxBilinS(uGfxShadowMapFar, spF.xy, rDF, uGfxTexelFar);\n"
         "    GFX_HP float exF = min(spF.x, 1.0 - spF.x);\n"
         "    GFX_HP float eyF = min(spF.y, 1.0 - spF.y);\n"
-        "    wF = smoothstep(0.0, 0.10, min(exF, eyF));\n"
+        "    GFX_HP float wF = smoothstep(0.0, 0.15, min(exF, eyF)) * dFadeF;\n"
+        "    farOut = mix(1.0, litF, wF);\n"
         "  }\n"
-        "  GFX_HP float farOut = mix(1.0, litF, wF);\n"
-        "  if (sp.x <= 0.004 || sp.x >= 0.996 || sp.y <= 0.004 || sp.y >= 0.996 || sp.z <= 0.001 || sp.z >= 0.999) return farOut;\n"
-        "  GFX_HP float sBN = clamp((abs(dzN.x) + abs(dzN.y)) * uGfxTexel * 2.10, 0.0, 0.0120);\n"
-        "  GFX_HP vec2 dzNt = clamp(dzN, vec2(-2.2), vec2(2.2));\n"
-        "  GFX_HP float rDN = sp.z - (uGfxBias + sBN);\n"
-        "  GFX_HP float oN = uGfxTexel * 0.38;\n"
-        "  GFX_HP float litN = gfxTapS(uGfxShadowMap, sp.xy, rDN) * 0.60\n"
-        "    + (gfxTapS(uGfxShadowMap, sp.xy + vec2(oN, oN), rDN + clamp(dot(vec2(oN, oN), dzNt), -0.0010, 0.0010))\n"
-        "     + gfxTapS(uGfxShadowMap, sp.xy + vec2(-oN, oN), rDN + clamp(dot(vec2(-oN, oN), dzNt), -0.0010, 0.0010))\n"
-        "     + gfxTapS(uGfxShadowMap, sp.xy + vec2(oN, -oN), rDN + clamp(dot(vec2(oN, -oN), dzNt), -0.0010, 0.0010))\n"
-        "     + gfxTapS(uGfxShadowMap, sp.xy + vec2(-oN, -oN), rDN + clamp(dot(vec2(-oN, -oN), dzNt), -0.0010, 0.0010))) * 0.10;\n"
-        "  GFX_HP float ex = min(sp.x, 1.0 - sp.x);\n"
-        "  GFX_HP float ey = min(sp.y, 1.0 - sp.y);\n"
-        "  GFX_HP float wN = smoothstep(0.0, 0.14, min(ex, ey));\n"
+        "  if (inN < 0.5) return farOut;\n"
+        "  GFX_HP float rDN = sp.z - (uGfxBias * nBiasMul);\n"
+        "  GFX_HP float oN = uGfxTexel * 0.55;\n"
+        "  GFX_HP float litN = (gfxBilinS(uGfxShadowMap, sp.xy - vec2(oN, oN), rDN, uGfxTexel)\n"
+        "                     + gfxBilinS(uGfxShadowMap, sp.xy + vec2(oN, oN), rDN, uGfxTexel)) * 0.5;\n"
         "  return mix(farOut, litN, wN);\n"
         "}\n";
     const char *ren = "void gfx_orig_main";
@@ -1104,10 +1116,10 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "  } else {\n"
         "    mediump vec3 baseCol = gl_FragColor.rgb;\n"
         "    mediump float shLum = dot(baseCol, vec3(0.299, 0.587, 0.114));\n"
-        "    mediump float shW = mix(0.10, 1.0, smoothstep(0.18, 0.62, shLum));\n"
+        "    mediump float shW = mix(0.22, 1.0, smoothstep(0.14, 0.52, shLum));\n"
         "    mediump float shEff = uGfxShStr * shW;\n"
         "    mediump float shMul = mix(1.0 - shEff, 1.0, gfxs);\n"
-        "    lowp vec3 shTint = mix(vec3(0.94, 0.96, 1.0), vec3(1.0), mix(1.0, gfxs, shW));\n"
+        "    lowp vec3 shTint = mix(vec3(0.95, 0.97, 1.0), vec3(1.0), mix(1.0, gfxs, shW));\n"
         "    mediump vec3 col = baseCol * shMul * shTint;\n"
         "    GFX_HP float sunElev = clamp(uGfxSunDir.z, 0.0, 1.0);\n"
         "    mediump float dayF = smoothstep(0.02, 0.28, sunElev);\n"
@@ -1118,18 +1130,18 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "    GFX_HP float sd4 = sd2 * sd2;\n"
         "    GFX_HP float sd8 = sd4 * sd4;\n"
         "    GFX_HP float mie = sd4 * sunDot * 0.62 + sd8 * sd8 * sd4 * sd2 * 0.38;\n"
-        "    if (gl_FragColor.a > 0.004) {\n"
+        "    if (gl_FragColor.a > 0.004 && (uGfxRtFx.x > 0.005 || uGfxRtFx.w > 0.005)) {\n"
         "      mediump float giStr = uGfxRtFx.x * dayF;\n"
         "      mediump float liftStr = uGfxRtFx.w * dayF;\n"
-        "      mediump float nonBlk = smoothstep(0.015, 0.14, shLum);\n"
-        "      mediump float liftMask = nonBlk * (1.0 - smoothstep(0.16, 0.54, shLum));\n"
-        "      lowp vec3 skyFill = vec3(0.76, 0.87, 1.00);\n"
-        "      lowp vec3 grdBounce = vec3(1.00, 0.90, 0.74);\n"
+        "      mediump float nonBlk = smoothstep(0.02, 0.16, shLum);\n"
+        "      mediump float liftMask = nonBlk * (1.0 - smoothstep(0.18, 0.50, shLum));\n"
+        "      lowp vec3 skyFill = vec3(0.80, 0.89, 1.00);\n"
+        "      lowp vec3 grdBounce = vec3(1.00, 0.91, 0.78);\n"
         "      lowp vec3 ambCol = mix(grdBounce, skyFill, clamp(0.45 + vDir.z * 0.35, 0.15, 0.85));\n"
-        "      col += ambCol * ((1.0 - gfxs) * giStr * 0.075 * nonBlk * (0.45 + 0.55 * liftMask));\n"
-        "      col += vec3(0.91, 0.93, 0.97) * (liftMask * liftStr * 0.12);\n"
-        "      lowp vec3 sunWarm = mix(vec3(1.10, 0.95, 0.78), vec3(1.04, 1.01, 0.96), smoothstep(0.18, 0.70, sunElev));\n"
-        "      col *= mix(vec3(1.0), sunWarm, gfxs * giStr * 0.24);\n"
+        "      col += ambCol * ((1.0 - gfxs) * giStr * 0.045 * nonBlk);\n"
+        "      col += vec3(0.92, 0.94, 0.98) * (liftMask * liftStr * 0.08);\n"
+        "      lowp vec3 sunWarm = mix(vec3(1.07, 0.96, 0.84), vec3(1.02, 1.01, 0.98), smoothstep(0.18, 0.70, sunElev));\n"
+        "      col *= mix(vec3(1.0), sunWarm, gfxs * giStr * 0.25);\n"
         "    }\n"
         "    if (gl_FragColor.a > 0.02 && (uGfxReflFx.x > 0.005 || uGfxReflFx.z > 0.005)) {\n"
         "      mediump float nLen2 = dot(vGfxWNorm, vGfxWNorm);\n"
@@ -1141,10 +1153,9 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "        mediump float gEx = baseCol.g - max(baseCol.r, baseCol.b) * 0.90;\n"
         "        mediump float foliage = smoothstep(0.02, 0.11, gEx) * smoothstep(0.07, 0.30, baseCol.g);\n"
         "        mediump float dirt = smoothstep(0.06, 0.18, baseCol.r - baseCol.b) * smoothstep(0.02, 0.14, baseCol.g - baseCol.b) * (1.0 - smoothstep(0.12, 0.30, baseCol.r - baseCol.g)) * (1.0 - smoothstep(0.32, 0.56, shLum));\n"
-        "        mediump float glassHint = smoothstep(0.025, 0.09, shLum) * (1.0 - smoothstep(0.14, 0.30, shLum));\n"
-        "        mediump float glossM = clamp((1.0 - 0.88 * foliage) * (1.0 - 0.58 * dirt), 0.08, 1.0);\n"
-        "        glossM = max(glossM, glassHint * (1.0 - foliage) * 0.85);\n"
-        "        mediump float distF = 1.0 - smoothstep(140.0, 560.0, vGfxFogDist);\n"
+        "        mediump float glossM = clamp((1.0 - 0.92 * foliage) * (1.0 - 0.68 * dirt), 0.05, 1.0);\n"
+        "        mediump float distF = 1.0 - smoothstep(140.0, 480.0, vGfxFogDist);\n"
+        "        mediump float litVis = smoothstep(0.15, 0.85, gfxs) * smoothstep(0.0, 0.25, NdotL);\n"
         "        mediump float envW = glossM * distF * dayF * gl_FragColor.a;\n"
         "        mediump vec3 hVec = uGfxSunDir + V;\n"
         "        mediump float hLen2 = dot(hVec, hVec);\n"
@@ -1157,30 +1168,20 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "        mediump float ndh32 = ndh16 * ndh16;\n"
         "        mediump float ndh64 = ndh32 * ndh32;\n"
         "        mediump float spTight = mix(ndh16, ndh64, clamp(uGfxReflFx.y, 0.0, 1.0));\n"
-        "        mediump float spBroad = ndh8 * 0.22;\n"
-        "        mediump float litVis = smoothstep(0.15, 0.85, gfxs) * smoothstep(0.0, 0.25, NdotL);\n"
-        "        lowp vec3 sunSpecCol = mix(vec3(1.00, 0.88, 0.68), vec3(1.00, 0.99, 0.96), smoothstep(0.18, 0.68, sunElev));\n"
-        "        mediump float spAmt = (spTight * 0.95 + spBroad) * uGfxReflFx.x * envW * litVis;\n"
-        "        spAmt *= mix(0.65, 1.25, glassHint);\n"
-        "        col += sunSpecCol * min(spAmt * 0.65, 0.62);\n"
+        "        lowp vec3 sunSpecCol = mix(vec3(1.00, 0.90, 0.72), vec3(1.00, 0.99, 0.96), smoothstep(0.18, 0.68, sunElev));\n"
+        "        mediump float spAmt = (spTight + ndh8 * 0.14) * uGfxReflFx.x * envW * litVis;\n"
+        "        col += sunSpecCol * min(spAmt * 0.50, 0.45);\n"
         "        mediump float omv = 1.0 - NdotV;\n"
         "        mediump float omv2 = omv * omv;\n"
         "        mediump float fres = 0.04 + 0.96 * (omv2 * omv2 * omv);\n"
         "        mediump vec3 R = reflect(vDir, wN);\n"
         "        mediump float upR = clamp(R.z, -1.0, 1.0);\n"
-        "        lowp vec3 skyHor = mix(vec3(0.95, 0.86, 0.78), vec3(0.84, 0.90, 0.97), smoothstep(0.14, 0.55, sunElev));\n"
-        "        lowp vec3 skyZen = vec3(0.46, 0.66, 0.92);\n"
+        "        lowp vec3 skyHor = mix(vec3(0.95, 0.86, 0.78), vec3(0.84, 0.90, 0.98), smoothstep(0.14, 0.55, sunElev));\n"
+        "        lowp vec3 skyZen = vec3(0.46, 0.66, 0.94);\n"
         "        lowp vec3 skyEnv = mix(skyHor, skyZen, smoothstep(0.0, 0.65, max(upR, 0.0)));\n"
-        "        lowp vec3 grdEnv = vec3(0.36, 0.35, 0.33);\n"
-        "        lowp vec3 envCol = mix(grdEnv, skyEnv, smoothstep(-0.18, 0.14, upR));\n"
-        "        mediump float rSun = clamp(dot(R, uGfxSunDir), 0.0, 1.0);\n"
-        "        mediump float rs2 = rSun * rSun;\n"
-        "        mediump float rs4 = rs2 * rs2;\n"
-        "        mediump float rs16 = rs4 * rs4; rs16 = rs16 * rs16;\n"
-        "        envCol += sunSpecCol * (rs16 * rs16 * 0.55 * smoothstep(0.10, 0.75, gfxs));\n"
-        "        mediump float rfStr = uGfxReflFx.z * envW * fres * mix(0.32, 0.68, glassHint);\n"
-        "        col = mix(col, envCol, clamp(rfStr * 0.55, 0.0, 0.38));\n"
-        "        col += envCol * clamp(rfStr * 0.24 * (1.0 - smoothstep(0.65, 1.0, shLum)), 0.0, 0.22);\n"
+        "        mediump float skyOpen = smoothstep(-0.15, 0.35, wN.z) * mix(0.18, 1.0, gfxs);\n"
+        "        mediump float rfAmt = uGfxReflFx.z * envW * fres * skyOpen * 0.16;\n"
+        "        col += skyEnv * min(rfAmt, 0.10);\n"
         "      }\n"
         "    }\n"
         "    if (uGfxReflFx.w > 0.01 && gl_FragColor.a > 0.004) {\n"
@@ -1188,35 +1189,32 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "      mediump float gl = dot(col, vec3(0.299, 0.587, 0.114));\n"
         "      mediump float yGreen = clamp(col.g - max(col.r, col.b) * 0.88, 0.0, 1.0);\n"
         "      mediump float gMask = smoothstep(0.02, 0.14, yGreen) * smoothstep(0.06, 0.25, gl);\n"
-        "      col = mix(col, mix(vec3(gl), col * vec3(0.92, 0.91, 1.04), 0.72), gMask * ig * 0.55);\n"
-        "      col *= mix(vec3(1.0), vec3(1.03, 1.04, 1.07), ig * 0.55);\n"
+        "      col = mix(col, mix(vec3(gl), col * vec3(0.94, 0.93, 1.03), 0.80), gMask * ig * 0.45);\n"
         "    }\n"
         "    if (uGfxFogOn > 0.5 && gl_FragColor.a > 0.004) {\n"
         "      GFX_HP float fD = max(0.0, vGfxFogDist - uGfxFogRange.x) * uGfxFogRange.y;\n"
         "      GFX_HP float fL = clamp(fD, 0.0, 1.0);\n"
         "      GFX_HP float fT = (uGfxFogCurve > 0.05) ? (1.0 - exp(-min(fD * uGfxFogCurve, 12.0))) : (fL * fL * (3.0 - 2.0 * fL));\n"
         "      lowp vec3 scatCol = mix(vec3(1.00, 0.68, 0.38), vec3(1.00, 0.92, 0.76), smoothstep(0.15, 0.68, sunElev));\n"
-        "      mediump float scatK = clamp(mie * uGfxRtFx.y * dayF * 0.75, 0.0, 0.80);\n"
-        "      lowp vec3 baseFogCol = mix(uGfxFogColor, vec3(0.80, 0.86, 0.93), clamp(uGfxReflFx.w * dayF * 0.55, 0.0, 0.65));\n"
-        "      lowp vec3 fCol = mix(baseFogCol, scatCol, scatK);\n"
+        "      mediump float scatK = clamp(mie * uGfxRtFx.y * dayF * 0.65, 0.0, 0.70);\n"
+        "      lowp vec3 fCol = mix(uGfxFogColor, scatCol, scatK);\n"
         "      lowp float fA = clamp(fT * uGfxFogRange.z * gl_FragColor.a, 0.0, 1.0);\n"
         "      col = mix(col, fCol, fA);\n"
-        "      mediump float veilD = clamp(vGfxFogDist * 0.0022, 0.0, 1.0);\n"
-        "      mediump float veilA = veilD * mie * uGfxRtFx.y * dayF * 0.13 * gl_FragColor.a;\n"
-        "      col = mix(col, scatCol, clamp(veilA, 0.0, 0.22));\n"
         "    }\n"
         "    mediump float grStr = uGfxRtFx.z;\n"
         "    if (grStr > 0.01 && gl_FragColor.a > 0.004) {\n"
-        "      mediump float l2 = dot(col, vec3(0.299, 0.587, 0.114));\n"
-        "      mediump float mx = max(col.r, max(col.g, col.b));\n"
-        "      mediump float mn = min(col.r, min(col.g, col.b));\n"
-        "      mediump float sat = mx - mn;\n"
-        "      col = mix(vec3(l2), col, 1.0 + 0.14 * grStr * (1.0 - clamp(sat, 0.0, 1.0)));\n"
+        "      mediump vec3 fil = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);\n"
+        "      col = mix(col, clamp(fil, 0.0, 1.0), clamp(grStr * 0.45, 0.0, 0.60));\n"
+        "    }\n"
+        "    if (gl_FragColor.a > 0.004) {\n"
         "      col = max(col, vec3(0.0));\n"
-        "      mediump vec3 lin = col * col * 1.15 + vec3(0.008 * smoothstep(0.01, 0.10, l2));\n"
-        "      mediump vec3 fil = (lin * (2.51 * lin + 0.03)) / (lin * (2.43 * lin + 0.59) + 0.14);\n"
-        "      fil = sqrt(clamp(fil, 0.0, 1.0));\n"
-        "      col = mix(col, fil, clamp(grStr * 0.52, 0.0, 0.70));\n"
+        "      if (abs(uGfxColor.z - 1.0) > 0.01) {\n"
+        "        col = pow(max(col, vec3(0.0001)), vec3(1.0 / max(uGfxColor.z, 0.25)));\n"
+        "      }\n"
+        "      col = (col - 0.5) * uGfxColor.y + 0.5;\n"
+        "      col *= uGfxColor.x;\n"
+        "      mediump float lSat = dot(col, vec3(0.299, 0.587, 0.114));\n"
+        "      col = clamp(mix(vec3(lSat), col, uGfxColor.w), 0.0, 1.0);\n"
         "    }\n"
         "    gl_FragColor.rgb = col;\n"
         "  }\n"
@@ -1257,6 +1255,7 @@ static struct ProgRec *prog_slot(GLuint prog) {
         g_pc[i].loc_cam_f = g_pc[i].loc_cam_r = g_pc[i].loc_cam_u = -1;
         g_pc[i].loc_sun_dir = g_pc[i].loc_rt_fx = -1;
         g_pc[i].loc_nmat = g_pc[i].loc_refl_fx = -1;
+        g_pc[i].loc_color_fx = -1;
         g_pc[i].has_raw_light = 0;
         return &g_pc[i];
     }
@@ -1522,7 +1521,7 @@ static int lookup_prev_dp(GLsizei count, GLint first, const void *indices,
     if (!g_prev_ready) return 0;
     uint32_t h = prev_hash(vbo, ebo, count, first, indices, pos_ptr);
     int best = -1;
-    float best_d2 = 16.0f;
+    float best_d2 = 36.0f;
     float bdx = 0.0f, bdy = 0.0f, bdz = 0.0f;
     for (int p = g_prev_bk[h]; p >= 0; p = g_prev[p].next) {
         const struct PrevRec *q = &g_prev[p];
@@ -1554,7 +1553,7 @@ static void update_dp_mode(void) {
             float dx = g_dp_smp[i][0] - g_dp_smp[j][0];
             float dy = g_dp_smp[i][1] - g_dp_smp[j][1];
             float dz = g_dp_smp[i][2] - g_dp_smp[j][2];
-            if (dx * dx + dy * dy + dz * dz < 0.0324f) c++;
+            if (dx * dx + dy * dy + dz * dz < 0.09f) c++;
         }
         if (c > best_c) { best_c = c; best_i = i; }
     }
@@ -1565,7 +1564,7 @@ static void update_dp_mode(void) {
         float dx = g_dp_smp[best_i][0] - g_dp_smp[j][0];
         float dy = g_dp_smp[best_i][1] - g_dp_smp[j][1];
         float dz = g_dp_smp[best_i][2] - g_dp_smp[j][2];
-        if (dx * dx + dy * dy + dz * dz < 0.0324f) {
+        if (dx * dx + dy * dy + dz * dz < 0.09f) {
             sx += g_dp_smp[j][0]; sy += g_dp_smp[j][1]; sz += g_dp_smp[j][2]; cnt++;
         }
     }
@@ -2081,6 +2080,14 @@ static void run_shadow_pass(void) {
             glog(omsg);
         }
     }
+    if (g_frame_id > 0 && (g_frame_id % 60u) == 0u) {
+        struct stat st_cfg;
+        if (stat(CFG_PATH, &st_cfg) == 0 && st_cfg.st_mtime != g_cfg_mtime) {
+            g_cfg_mtime = st_cfg.st_mtime;
+            load_cfg();
+            build_light_mat();
+        }
+    }
     g_rec_cnt = 0;
     g_frame_id++;
 }
@@ -2360,6 +2367,7 @@ static void sync_prog_shadow(struct ProgRec *pr) {
     }
     if (pr->loc_rt_fx >= 0) glUniform4f(pr->loc_rt_fx, g_gi_str, g_scat_str, g_grade_str, g_sh_lift);
     if (pr->loc_refl_fx >= 0) glUniform4f(pr->loc_refl_fx, g_spec_str, g_spec_gloss, g_fres_str, g_ice_grade);
+    if (pr->loc_color_fx >= 0) glUniform4f(pr->loc_color_fx, g_brightness, g_contrast, g_gamma, g_saturation);
     if (pr->loc_cam_f >= 0 || pr->loc_cam_r >= 0 || pr->loc_cam_u >= 0) {
         if (g_cam_valid && gf_abs(g_cam.fx) > 1e-4f && gf_abs(g_cam.fy) > 1e-4f) {
             float inv_fx = 1.0f / g_cam.fx;
@@ -2450,11 +2458,12 @@ static void hook_UseProgram(GLuint program) {
         pr->loc_rt_fx = glGetUniformLocation(program, "uGfxRtFx");
         pr->loc_nmat = glGetUniformLocation(program, "uGfxNMat");
         pr->loc_refl_fx = glGetUniformLocation(program, "uGfxReflFx");
+        pr->loc_color_fx = glGetUniformLocation(program, "uGfxColor");
         if (pr->loc_sh_map_far >= 0) C_ORIG(Uniform1i, pr->loc_sh_map_far, 6);
         if (pr->loc_sh_map >= 0) C_ORIG(Uniform1i, pr->loc_sh_map, 7);
     }
     if (pr->loc_time >= 0) C_ORIG(Uniform1f, pr->loc_time, get_time_sec());
-    if ((g_shadow_mode > 0 || g_fog_on || g_gi_str > 0.005f || g_grade_str > 0.005f || g_sh_lift > 0.005f || g_spec_str > 0.005f || g_fres_str > 0.005f || g_ice_grade > 0.005f) && is_recv_role(pr->role)) sync_prog_shadow(pr);
+    if ((g_shadow_mode > 0 || g_fog_on || g_gi_str > 0.005f || g_grade_str > 0.005f || g_sh_lift > 0.005f || g_spec_str > 0.005f || g_fres_str > 0.005f || g_ice_grade > 0.005f || gf_abs(g_brightness - 1.0f) > 0.005f || gf_abs(g_contrast - 1.0f) > 0.005f || gf_abs(g_gamma - 1.0f) > 0.005f || gf_abs(g_saturation - 1.0f) > 0.005f) && is_recv_role(pr->role)) sync_prog_shadow(pr);
 }
 
 static void hook_UniformMatrix4fv(GLint loc, GLsizei count, GLboolean trans, const GLfloat *val) {
@@ -2522,6 +2531,7 @@ static void hook_UniformMatrix4fv(GLint loc, GLsizei count, GLboolean trans, con
     }
     if (pr->loc_rt_fx >= 0) glUniform4f(pr->loc_rt_fx, g_gi_str, g_scat_str, g_grade_str, g_sh_lift);
     if (pr->loc_refl_fx >= 0) glUniform4f(pr->loc_refl_fx, g_spec_str, g_spec_gloss, g_fres_str, g_ice_grade);
+    if (pr->loc_color_fx >= 0) glUniform4f(pr->loc_color_fx, g_brightness, g_contrast, g_gamma, g_saturation);
     if (pr->loc_cam_f >= 0 || pr->loc_cam_r >= 0 || pr->loc_cam_u >= 0) {
         if (g_cam_valid && gf_abs(g_cam.fx) > 1e-4f && gf_abs(g_cam.fy) > 1e-4f) {
             float inv_fx = 1.0f / g_cam.fx;
