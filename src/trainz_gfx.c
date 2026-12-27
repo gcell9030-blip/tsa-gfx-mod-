@@ -371,6 +371,9 @@ static GLuint g_sh_far_rb = 0;
 static int g_sh_far_ready = 0;
 static int g_sh_far_dirty = 1;
 static uint32_t g_sh_far_last_f = 0;
+static float g_sh_ren_center[3];
+static float g_sh_ren_lmat[16];
+static int g_sh_ren_valid = 0;
 static float g_sh_far_ren_center[3];
 static float g_sh_far_ren_lmat[16];
 static GLuint g_dp_prog = 0;
@@ -564,7 +567,8 @@ static void build_to_shadow_ex(const float mvp[16], float out[16], int use_dp, c
     mat4_mul(out, lmat, camrel);
 }
 static void build_to_shadow(const float mvp[16], float out[16], int use_dp) {
-    build_to_shadow_ex(mvp, out, use_dp, g_sh_center, g_light_mat);
+    if (g_sh_ren_valid) build_to_shadow_ex(mvp, out, use_dp, g_sh_ren_center, g_sh_ren_lmat);
+    else build_to_shadow_ex(mvp, out, use_dp, g_sh_center, g_light_mat);
 }
 static void build_to_shadow_far(const float mvp[16], float out[16], int use_dp) {
     if (g_sh_far_ready) build_to_shadow_ex(mvp, out, use_dp, g_sh_far_ren_center, g_sh_far_ren_lmat);
@@ -719,7 +723,7 @@ static void load_cfg(void) {
     }
     char msg[600];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.24 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fxc=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.25 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fxc=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_far_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sh_poly_f, g_sh_poly_u, g_sh_obj_dp, g_sh_exact_prev, g_sh_fix_cam,
              g_fog_on, g_fog_start, g_fog_end, g_fog_density, g_fog_curve,
@@ -2294,7 +2298,12 @@ static void run_shadow_pass(void) {
                  g_frame_id, al_cut, al_nocut, g_dp_aprog, g_sh_alpha_cut);
         glog(acmsg);
     }
-    if (played > 0) g_sh_ready = 1;
+    if (played > 0) {
+        memcpy(g_sh_ren_center, g_sh_center, sizeof(g_sh_ren_center));
+        memcpy(g_sh_ren_lmat, g_light_mat, sizeof(g_sh_ren_lmat));
+        g_sh_ren_valid = 1;
+        g_sh_ready = 1;
+    }
     if (g_frame_id == 10 || g_frame_id == 60 || g_frame_id == 180 || g_frame_id == 300) {
         unsigned char cpx[4] = {0}, bl[4] = {0}, br[4] = {0}, tl[4] = {0}, tr[4] = {0};
         GLint maxu = 0;
@@ -3992,10 +4001,14 @@ static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
                 cr_sh[13] += dp_use[1];
                 cr_sh[14] += dp_use[2];
             }
-            cr_sh[12] -= g_sh_center[0];
-            cr_sh[13] -= g_sh_center[1];
-            cr_sh[14] -= g_sh_center[2];
-            mat4_mul(pr->last_to_sh, g_light_mat, cr_sh);
+            {
+                const float *sh_c = g_sh_ren_valid ? g_sh_ren_center : g_sh_center;
+                const float *sh_m = g_sh_ren_valid ? g_sh_ren_lmat : g_light_mat;
+                cr_sh[12] -= sh_c[0];
+                cr_sh[13] -= sh_c[1];
+                cr_sh[14] -= sh_c[2];
+                mat4_mul(pr->last_to_sh, sh_m, cr_sh);
+            }
             C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
         }
         if (pr->loc_to_sh_far >= 0 && g_sh_far_on && g_sh_far_ready) {
@@ -4028,10 +4041,14 @@ static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
         if (g_sh_dp_on && dp_chg && pr->loc_to_sh >= 0) {
             float cr_sh[16];
             memcpy(cr_sh, camrel, sizeof(cr_sh));
-            cr_sh[12] += g_sh_dp[0] - g_sh_center[0];
-            cr_sh[13] += g_sh_dp[1] - g_sh_center[1];
-            cr_sh[14] += g_sh_dp[2] - g_sh_center[2];
-            mat4_mul(pr->last_to_sh, g_light_mat, cr_sh);
+            {
+                const float *sh_c = g_sh_ren_valid ? g_sh_ren_center : g_sh_center;
+                const float *sh_m = g_sh_ren_valid ? g_sh_ren_lmat : g_light_mat;
+                cr_sh[12] += g_sh_dp[0] - sh_c[0];
+                cr_sh[13] += g_sh_dp[1] - sh_c[1];
+                cr_sh[14] += g_sh_dp[2] - sh_c[2];
+                mat4_mul(pr->last_to_sh, sh_m, cr_sh);
+            }
             C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
         }
         if (g_sh_dp_on && dp_chg && pr->loc_to_sh_far >= 0 && g_sh_far_on && g_sh_far_ready) {
