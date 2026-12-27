@@ -132,14 +132,14 @@ static int g_sh_dp_on = 1;
 static int g_sh_cull = 1;
 static int g_sh_cast_skin = 1;
 static int g_sh_cast_alpha = 1;
-static float g_sh_poly_f = 2.0f;
-static float g_sh_poly_u = 4.0f;
+static float g_sh_poly_f = 2.8f;
+static float g_sh_poly_u = 5.5f;
 static float g_sh_bias_scale = 1.60f;
 static int g_sh_size = 2048;
 static float g_sh_range = 75.0f;
 static float g_sh_depth = 260.0f;
 static float g_sh_str = 0.45f;
-static float g_sh_bias = 0.00090f;
+static float g_sh_bias = 0.00140f;
 static int g_sh_far_on = 1;
 static int g_sh_far_size = 1024;
 static float g_sh_far_range = 850.0f;
@@ -169,6 +169,11 @@ static float g_scat_str = 0.50f;
 static float g_grade_str = 0.65f;
 static float g_sh_lift = 0.35f;
 static int g_sh_skip_alpha_nocut = 0;
+static int g_sh_obj_dp = 1;
+static float g_spec_str = 0.72f;
+static float g_spec_gloss = 0.55f;
+static float g_fres_str = 0.62f;
+static float g_ice_grade = 0.70f;
 static uint32_t g_sway_frame = 0xFFFFFFFFu;
 static int g_sway_mat_ok = 0;
 static float g_sway_mat[16];
@@ -295,6 +300,8 @@ struct ProgRec {
     GLint loc_cam_u;
     GLint loc_sun_dir;
     GLint loc_rt_fx;
+    GLint loc_nmat;
+    GLint loc_refl_fx;
     int uv_queried;
     GLint loc_uv;
     GLint loc_diff;
@@ -510,6 +517,21 @@ static void build_camrel(const float mvp[16], float camrel[16]) {
         camrel[c * 4 + 3] = (c == 3) ? 1.0f : 0.0f;
     }
 }
+static void build_nmat_from_camrel(const float cr[16], float nmat[9]) {
+    for (int c = 0; c < 3; c++) {
+        float x = cr[c * 4 + 0], y = cr[c * 4 + 1], z = cr[c * 4 + 2];
+        float l = gf_sqrt(x * x + y * y + z * z);
+        if (l > 1e-5f) {
+            nmat[c * 3 + 0] = x / l;
+            nmat[c * 3 + 1] = y / l;
+            nmat[c * 3 + 2] = z / l;
+        } else {
+            nmat[c * 3 + 0] = (c == 0) ? 1.0f : 0.0f;
+            nmat[c * 3 + 1] = (c == 1) ? 1.0f : 0.0f;
+            nmat[c * 3 + 2] = (c == 2) ? 1.0f : 0.0f;
+        }
+    }
+}
 static void build_to_shadow_ex(const float mvp[16], float out[16], int use_dp, const float center[3], const float lmat[16]) {
     float camrel[16];
     build_camrel(mvp, camrel);
@@ -617,6 +639,11 @@ static void load_cfg(void) {
             else if (strcmp(k, "grade_str") == 0) g_grade_str = strtof(v, NULL);
             else if (strcmp(k, "shadow_lift") == 0) g_sh_lift = strtof(v, NULL);
             else if (strcmp(k, "shadow_skip_alpha_nocut") == 0) g_sh_skip_alpha_nocut = atoi(v) != 0;
+            else if (strcmp(k, "shadow_obj_dp") == 0) g_sh_obj_dp = atoi(v) != 0;
+            else if (strcmp(k, "spec_str") == 0) g_spec_str = strtof(v, NULL);
+            else if (strcmp(k, "spec_gloss") == 0) g_spec_gloss = strtof(v, NULL);
+            else if (strcmp(k, "fresnel_str") == 0) g_fres_str = strtof(v, NULL);
+            else if (strcmp(k, "ice_grade") == 0) g_ice_grade = strtof(v, NULL);
         }
         fclose(f);
     }
@@ -650,16 +677,21 @@ static void load_cfg(void) {
     g_scat_str = gf_clamp(g_scat_str, 0.0f, 1.5f);
     g_grade_str = gf_clamp(g_grade_str, 0.0f, 1.5f);
     g_sh_lift = gf_clamp(g_sh_lift, 0.0f, 1.0f);
+    g_spec_str = gf_clamp(g_spec_str, 0.0f, 2.0f);
+    g_spec_gloss = gf_clamp(g_spec_gloss, 0.0f, 1.0f);
+    g_fres_str = gf_clamp(g_fres_str, 0.0f, 2.0f);
+    g_ice_grade = gf_clamp(g_ice_grade, 0.0f, 1.5f);
     build_light_mat();
-    char msg[460];
+    char msg[520];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.13 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.14 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
-             g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias,
+             g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sh_poly_f, g_sh_poly_u, g_sh_obj_dp,
              g_fog_on, g_fog_start, g_fog_end, g_fog_density, g_fog_curve,
              g_tsway_on, g_tsway_amp, g_tsway_speed, g_tsway_min_cnt, g_tsway_axis,
              g_msaa, g_aniso,
              g_gi_str, g_scat_str, g_grade_str, g_sh_lift, g_sh_skip_alpha_nocut,
+             g_spec_str, g_spec_gloss, g_fres_str, g_ice_grade,
              g_sun_dir[0], g_sun_dir[1], g_sun_dir[2]);
     glog(msg);
 }
@@ -837,13 +869,16 @@ static char *inject_vs_shadow(const char *name, const char *src, size_t len) {
             "uniform highp vec3 uGfxCamF;\n"
             "uniform highp vec3 uGfxCamR;\n"
             "uniform highp vec3 uGfxCamU;\n"
-            "varying highp vec3 vGfxRay;\n";
+            "uniform highp mat3 uGfxNMat;\n"
+            "varying highp vec3 vGfxRay;\n"
+            "varying mediump vec3 vGfxWNorm;\n";
         const char *add =
             "gl_Position = vertex.screenPosition;\n"
             "  vGfxShadowPos = (uGfxShadowOn > 0.5) ? (uGfxToShadow * vec4(vertex.position, 1.0)).xyz : vec3(-1.0);\n"
             "  vGfxShadowPosFar = (uGfxShadowOn > 0.5) ? (uGfxToShadowFar * vec4(vertex.position, 1.0)).xyz : vec3(-1.0);\n"
             "  vGfxFogDist = max(0.0, gl_Position.w);\n"
-            "  vGfxRay = uGfxCamF * gl_Position.w + uGfxCamR * gl_Position.x + uGfxCamU * gl_Position.y;\n";
+            "  vGfxRay = uGfxCamF * gl_Position.w + uGfxCamR * gl_Position.x + uGfxCamU * gl_Position.y;\n"
+            "  vGfxWNorm = uGfxNMat * vertex.normal;\n";
         size_t p1 = (size_t)(mp - src), p2 = (size_t)(hit - src);
         size_t dlen = strlen(decl), nlen = strlen(needle), alen = strlen(add);
         char *out = (char *)malloc(len + dlen + alen + 16);
@@ -869,15 +904,27 @@ static char *inject_vs_shadow(const char *name, const char *src, size_t len) {
         "uniform highp vec3 uGfxCamF;\n"
         "uniform highp vec3 uGfxCamR;\n"
         "uniform highp vec3 uGfxCamU;\n"
-        "varying highp vec3 vGfxRay;\n";
+        "uniform highp mat3 uGfxNMat;\n"
+        "varying highp vec3 vGfxRay;\n"
+        "varying mediump vec3 vGfxWNorm;\n";
     const char *ren = "void gfx_orig_main";
-    const char *wrap =
+    int has_norm = (strstr(src, "vec3 normal;") != NULL || strstr(src, "vec3 normal ") != NULL);
+    const char *wrap = has_norm ?
         "\nvoid main()\n{\n"
         "  gfx_orig_main();\n"
         "  vGfxShadowPos = (uGfxShadowOn > 0.5) ? (uGfxToShadow * vec4(position, 1.0)).xyz : vec3(-1.0);\n"
         "  vGfxShadowPosFar = (uGfxShadowOn > 0.5) ? (uGfxToShadowFar * vec4(position, 1.0)).xyz : vec3(-1.0);\n"
         "  vGfxFogDist = max(0.0, gl_Position.w);\n"
         "  vGfxRay = uGfxCamF * gl_Position.w + uGfxCamR * gl_Position.x + uGfxCamU * gl_Position.y;\n"
+        "  vGfxWNorm = uGfxNMat * normal;\n"
+        "}\n" :
+        "\nvoid main()\n{\n"
+        "  gfx_orig_main();\n"
+        "  vGfxShadowPos = (uGfxShadowOn > 0.5) ? (uGfxToShadow * vec4(position, 1.0)).xyz : vec3(-1.0);\n"
+        "  vGfxShadowPosFar = (uGfxShadowOn > 0.5) ? (uGfxToShadowFar * vec4(position, 1.0)).xyz : vec3(-1.0);\n"
+        "  vGfxFogDist = max(0.0, gl_Position.w);\n"
+        "  vGfxRay = uGfxCamF * gl_Position.w + uGfxCamR * gl_Position.x + uGfxCamU * gl_Position.y;\n"
+        "  vGfxWNorm = vec3(0.0);\n"
         "}\n";
     size_t p1 = (size_t)(mp - src);
     size_t dlen = strlen(decl), rlen = strlen(ren), wlen = strlen(wrap);
@@ -955,10 +1002,12 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "uniform GFX_HP float uGfxFogCurve;\n"
         "uniform GFX_HP vec3 uGfxSunDir;\n"
         "uniform lowp vec4 uGfxRtFx;\n"
+        "uniform lowp vec4 uGfxReflFx;\n"
         "varying GFX_HP vec3 vGfxShadowPos;\n"
         "varying GFX_HP vec3 vGfxShadowPosFar;\n"
         "varying GFX_HP float vGfxFogDist;\n"
         "varying GFX_HP vec3 vGfxRay;\n"
+        "varying mediump vec3 vGfxWNorm;\n"
         "GFX_HP float gfxUnpackD(GFX_HP vec2 rg){ return rg.x + rg.y * (1.0 / 255.0); }\n"
         "GFX_HP float gfxTapS(sampler2D smap, GFX_HP vec2 uv, GFX_HP float refD){\n"
         "  GFX_HP float sd = gfxUnpackD(texture2D(smap, uv).xy);\n"
@@ -1082,13 +1131,74 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "      lowp vec3 sunWarm = mix(vec3(1.10, 0.95, 0.78), vec3(1.04, 1.01, 0.96), smoothstep(0.18, 0.70, sunElev));\n"
         "      col *= mix(vec3(1.0), sunWarm, gfxs * giStr * 0.24);\n"
         "    }\n"
+        "    if (gl_FragColor.a > 0.02 && (uGfxReflFx.x > 0.005 || uGfxReflFx.z > 0.005)) {\n"
+        "      mediump float nLen2 = dot(vGfxWNorm, vGfxWNorm);\n"
+        "      if (nLen2 > 1e-4) {\n"
+        "        mediump vec3 wN = vGfxWNorm / sqrt(nLen2);\n"
+        "        mediump vec3 V = -vDir;\n"
+        "        mediump float NdotV = clamp(dot(wN, V), 0.0, 1.0);\n"
+        "        mediump float NdotL = clamp(dot(wN, uGfxSunDir), 0.0, 1.0);\n"
+        "        mediump float gEx = baseCol.g - max(baseCol.r, baseCol.b) * 0.90;\n"
+        "        mediump float foliage = smoothstep(0.02, 0.11, gEx) * smoothstep(0.07, 0.30, baseCol.g);\n"
+        "        mediump float dirt = smoothstep(0.06, 0.18, baseCol.r - baseCol.b) * smoothstep(0.02, 0.14, baseCol.g - baseCol.b) * (1.0 - smoothstep(0.12, 0.30, baseCol.r - baseCol.g)) * (1.0 - smoothstep(0.32, 0.56, shLum));\n"
+        "        mediump float glassHint = smoothstep(0.025, 0.09, shLum) * (1.0 - smoothstep(0.14, 0.30, shLum));\n"
+        "        mediump float glossM = clamp((1.0 - 0.88 * foliage) * (1.0 - 0.58 * dirt), 0.08, 1.0);\n"
+        "        glossM = max(glossM, glassHint * (1.0 - foliage) * 0.85);\n"
+        "        mediump float distF = 1.0 - smoothstep(140.0, 560.0, vGfxFogDist);\n"
+        "        mediump float envW = glossM * distF * dayF * gl_FragColor.a;\n"
+        "        mediump vec3 hVec = uGfxSunDir + V;\n"
+        "        mediump float hLen2 = dot(hVec, hVec);\n"
+        "        mediump vec3 H = (hLen2 > 1e-4) ? (hVec / sqrt(hLen2)) : uGfxSunDir;\n"
+        "        mediump float ndh = clamp(dot(wN, H), 0.0, 1.0);\n"
+        "        mediump float ndh2 = ndh * ndh;\n"
+        "        mediump float ndh4 = ndh2 * ndh2;\n"
+        "        mediump float ndh8 = ndh4 * ndh4;\n"
+        "        mediump float ndh16 = ndh8 * ndh8;\n"
+        "        mediump float ndh32 = ndh16 * ndh16;\n"
+        "        mediump float ndh64 = ndh32 * ndh32;\n"
+        "        mediump float spTight = mix(ndh16, ndh64, clamp(uGfxReflFx.y, 0.0, 1.0));\n"
+        "        mediump float spBroad = ndh8 * 0.22;\n"
+        "        mediump float litVis = smoothstep(0.15, 0.85, gfxs) * smoothstep(0.0, 0.25, NdotL);\n"
+        "        lowp vec3 sunSpecCol = mix(vec3(1.00, 0.88, 0.68), vec3(1.00, 0.99, 0.96), smoothstep(0.18, 0.68, sunElev));\n"
+        "        mediump float spAmt = (spTight * 0.95 + spBroad) * uGfxReflFx.x * envW * litVis;\n"
+        "        spAmt *= mix(0.65, 1.25, glassHint);\n"
+        "        col += sunSpecCol * min(spAmt * 0.65, 0.62);\n"
+        "        mediump float omv = 1.0 - NdotV;\n"
+        "        mediump float omv2 = omv * omv;\n"
+        "        mediump float fres = 0.04 + 0.96 * (omv2 * omv2 * omv);\n"
+        "        mediump vec3 R = reflect(vDir, wN);\n"
+        "        mediump float upR = clamp(R.z, -1.0, 1.0);\n"
+        "        lowp vec3 skyHor = mix(vec3(0.95, 0.86, 0.78), vec3(0.84, 0.90, 0.97), smoothstep(0.14, 0.55, sunElev));\n"
+        "        lowp vec3 skyZen = vec3(0.46, 0.66, 0.92);\n"
+        "        lowp vec3 skyEnv = mix(skyHor, skyZen, smoothstep(0.0, 0.65, max(upR, 0.0)));\n"
+        "        lowp vec3 grdEnv = vec3(0.36, 0.35, 0.33);\n"
+        "        lowp vec3 envCol = mix(grdEnv, skyEnv, smoothstep(-0.18, 0.14, upR));\n"
+        "        mediump float rSun = clamp(dot(R, uGfxSunDir), 0.0, 1.0);\n"
+        "        mediump float rs2 = rSun * rSun;\n"
+        "        mediump float rs4 = rs2 * rs2;\n"
+        "        mediump float rs16 = rs4 * rs4; rs16 = rs16 * rs16;\n"
+        "        envCol += sunSpecCol * (rs16 * rs16 * 0.55 * smoothstep(0.10, 0.75, gfxs));\n"
+        "        mediump float rfStr = uGfxReflFx.z * envW * fres * mix(0.32, 0.68, glassHint);\n"
+        "        col = mix(col, envCol, clamp(rfStr * 0.55, 0.0, 0.38));\n"
+        "        col += envCol * clamp(rfStr * 0.24 * (1.0 - smoothstep(0.65, 1.0, shLum)), 0.0, 0.22);\n"
+        "      }\n"
+        "    }\n"
+        "    if (uGfxReflFx.w > 0.01 && gl_FragColor.a > 0.004) {\n"
+        "      mediump float ig = uGfxReflFx.w * dayF;\n"
+        "      mediump float gl = dot(col, vec3(0.299, 0.587, 0.114));\n"
+        "      mediump float yGreen = clamp(col.g - max(col.r, col.b) * 0.88, 0.0, 1.0);\n"
+        "      mediump float gMask = smoothstep(0.02, 0.14, yGreen) * smoothstep(0.06, 0.25, gl);\n"
+        "      col = mix(col, mix(vec3(gl), col * vec3(0.92, 0.91, 1.04), 0.72), gMask * ig * 0.55);\n"
+        "      col *= mix(vec3(1.0), vec3(1.03, 1.04, 1.07), ig * 0.55);\n"
+        "    }\n"
         "    if (uGfxFogOn > 0.5 && gl_FragColor.a > 0.004) {\n"
         "      GFX_HP float fD = max(0.0, vGfxFogDist - uGfxFogRange.x) * uGfxFogRange.y;\n"
         "      GFX_HP float fL = clamp(fD, 0.0, 1.0);\n"
         "      GFX_HP float fT = (uGfxFogCurve > 0.05) ? (1.0 - exp(-min(fD * uGfxFogCurve, 12.0))) : (fL * fL * (3.0 - 2.0 * fL));\n"
         "      lowp vec3 scatCol = mix(vec3(1.00, 0.68, 0.38), vec3(1.00, 0.92, 0.76), smoothstep(0.15, 0.68, sunElev));\n"
         "      mediump float scatK = clamp(mie * uGfxRtFx.y * dayF * 0.75, 0.0, 0.80);\n"
-        "      lowp vec3 fCol = mix(uGfxFogColor, scatCol, scatK);\n"
+        "      lowp vec3 baseFogCol = mix(uGfxFogColor, vec3(0.80, 0.86, 0.93), clamp(uGfxReflFx.w * dayF * 0.55, 0.0, 0.65));\n"
+        "      lowp vec3 fCol = mix(baseFogCol, scatCol, scatK);\n"
         "      lowp float fA = clamp(fT * uGfxFogRange.z * gl_FragColor.a, 0.0, 1.0);\n"
         "      col = mix(col, fCol, fA);\n"
         "      mediump float veilD = clamp(vGfxFogDist * 0.0022, 0.0, 1.0);\n"
@@ -1146,6 +1256,7 @@ static struct ProgRec *prog_slot(GLuint prog) {
         g_pc[i].loc_fog_curve = -1;
         g_pc[i].loc_cam_f = g_pc[i].loc_cam_r = g_pc[i].loc_cam_u = -1;
         g_pc[i].loc_sun_dir = g_pc[i].loc_rt_fx = -1;
+        g_pc[i].loc_nmat = g_pc[i].loc_refl_fx = -1;
         g_pc[i].has_raw_light = 0;
         return &g_pc[i];
     }
@@ -1377,7 +1488,108 @@ static float med3(float a, float b, float c) {
     return a > b ? a : b;
 }
 
+#define PREV_CAP 4096
+#define PREV_BK  1024
+struct PrevRec {
+    GLuint vbo, ebo;
+    GLsizei count;
+    GLint first;
+    const void *indices;
+    const void *pos_ptr;
+    float org[3];
+    int next;
+};
+static struct PrevRec g_prev[PREV_CAP];
+static int g_prev_bk[PREV_BK];
+static int g_prev_cnt = 0;
+static int g_prev_ready = 0;
+static float g_dp_smp[64][3];
+static int g_dp_smp_cnt = 0;
+static uint32_t g_st_odp_hit = 0, g_st_odp_miss = 0;
+static float g_st_odp_maxd = 0.0f;
+
+static uint32_t prev_hash(GLuint vbo, GLuint ebo, GLsizei count, GLint first,
+                          const void *indices, const void *pos_ptr) {
+    uint32_t h = vbo * 2654435761u ^ ebo * 2246822519u ^ (uint32_t)count * 3266489917u;
+    h ^= (uint32_t)first * 668265263u ^ (uint32_t)(uintptr_t)indices ^ (uint32_t)(uintptr_t)pos_ptr;
+    h ^= h >> 16;
+    return h & (PREV_BK - 1);
+}
+
+static int lookup_prev_dp(GLsizei count, GLint first, const void *indices,
+                          GLuint vbo, GLuint ebo, const void *pos_ptr,
+                          const float org_now[3], float out_dp[3]) {
+    if (!g_prev_ready) return 0;
+    uint32_t h = prev_hash(vbo, ebo, count, first, indices, pos_ptr);
+    int best = -1;
+    float best_d2 = 16.0f;
+    float bdx = 0.0f, bdy = 0.0f, bdz = 0.0f;
+    for (int p = g_prev_bk[h]; p >= 0; p = g_prev[p].next) {
+        const struct PrevRec *q = &g_prev[p];
+        if (q->vbo != vbo || q->ebo != ebo || q->count != count ||
+            q->first != first || q->indices != indices || q->pos_ptr != pos_ptr) continue;
+        float dx = q->org[0] - org_now[0];
+        float dy = q->org[1] - org_now[1];
+        float dz = q->org[2] - org_now[2];
+        float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < best_d2) {
+            best_d2 = d2; best = p;
+            bdx = dx; bdy = dy; bdz = dz;
+        }
+    }
+    if (best < 0) return 0;
+    out_dp[0] = bdx; out_dp[1] = bdy; out_dp[2] = bdz;
+    float dd = gf_sqrt(best_d2);
+    if (dd > g_st_odp_maxd) g_st_odp_maxd = dd;
+    return 1;
+}
+
+static void update_dp_mode(void) {
+    int n = g_dp_smp_cnt;
+    if (n <= 0) { g_dp_vel[0] = g_dp_vel[1] = g_dp_vel[2] = 0.0f; return; }
+    int best_c = 0, best_i = 0;
+    for (int i = 0; i < n; i++) {
+        int c = 0;
+        for (int j = 0; j < n; j++) {
+            float dx = g_dp_smp[i][0] - g_dp_smp[j][0];
+            float dy = g_dp_smp[i][1] - g_dp_smp[j][1];
+            float dz = g_dp_smp[i][2] - g_dp_smp[j][2];
+            if (dx * dx + dy * dy + dz * dz < 0.0324f) c++;
+        }
+        if (c > best_c) { best_c = c; best_i = i; }
+    }
+    if (best_c < 2) { g_dp_vel[0] = g_dp_vel[1] = g_dp_vel[2] = 0.0f; return; }
+    float sx = 0.0f, sy = 0.0f, sz = 0.0f;
+    int cnt = 0;
+    for (int j = 0; j < n; j++) {
+        float dx = g_dp_smp[best_i][0] - g_dp_smp[j][0];
+        float dy = g_dp_smp[best_i][1] - g_dp_smp[j][1];
+        float dz = g_dp_smp[best_i][2] - g_dp_smp[j][2];
+        if (dx * dx + dy * dy + dz * dz < 0.0324f) {
+            sx += g_dp_smp[j][0]; sy += g_dp_smp[j][1]; sz += g_dp_smp[j][2]; cnt++;
+        }
+    }
+    if (cnt > 0) { g_dp_vel[0] = sx / cnt; g_dp_vel[1] = sy / cnt; g_dp_vel[2] = sz / cnt; }
+}
+
 static void build_anchors(void) {
+    g_prev_cnt = 0;
+    for (int k = 0; k < PREV_BK; k++) g_prev_bk[k] = -1;
+    for (int i = 0; i < g_rec_cnt && g_prev_cnt < PREV_CAP; i++) {
+        const struct DrawRec *r = &g_rec[i];
+        if (!r->valid) continue;
+        uint32_t h = prev_hash(r->vbo, r->ebo, r->count, r->first, r->indices, r->pos_ptr);
+        int p = g_prev_cnt++;
+        g_prev[p].vbo = r->vbo; g_prev[p].ebo = r->ebo;
+        g_prev[p].count = r->count; g_prev[p].first = r->first;
+        g_prev[p].indices = r->indices; g_prev[p].pos_ptr = r->pos_ptr;
+        g_prev[p].org[0] = r->camrel_org[0];
+        g_prev[p].org[1] = r->camrel_org[1];
+        g_prev[p].org[2] = r->camrel_org[2];
+        g_prev[p].next = g_prev_bk[h];
+        g_prev_bk[h] = p;
+    }
+    g_prev_ready = (g_prev_cnt > 0);
     g_anc_cnt = 0;
     int checked = 0;
     for (int i = 0; i < g_rec_cnt && g_anc_cnt < ANC_CAP && checked < 96; i++) {
@@ -1833,12 +2045,19 @@ static void run_shadow_pass(void) {
     g_in_sh_pass = 0;
     int prev_cands = g_dp_cand_cnt, prev_anc = g_anc_cnt, prev_so = g_sky_ord;
     float prev_dp[3] = { g_sh_dp[0], g_sh_dp[1], g_sh_dp[2] };
-    if (g_dp_cand_cnt > 0 && gf_abs(g_sh_dp[0]) < 4.0f &&
-        gf_abs(g_sh_dp[1]) < 4.0f && gf_abs(g_sh_dp[2]) < 4.0f) {
+    uint32_t sv_odp_hit = g_st_odp_hit, sv_odp_miss = g_st_odp_miss;
+    float sv_odp_maxd = g_st_odp_maxd;
+    if (g_sh_obj_dp) {
+        update_dp_mode();
+    } else if (g_dp_cand_cnt > 0 && gf_abs(g_sh_dp[0]) < 4.0f &&
+               gf_abs(g_sh_dp[1]) < 4.0f && gf_abs(g_sh_dp[2]) < 4.0f) {
         g_dp_vel[0] = g_sh_dp[0]; g_dp_vel[1] = g_sh_dp[1]; g_dp_vel[2] = g_sh_dp[2];
     } else {
         g_dp_vel[0] = g_dp_vel[1] = g_dp_vel[2] = 0.0f;
     }
+    g_dp_smp_cnt = 0;
+    g_st_odp_hit = g_st_odp_miss = 0;
+    g_st_odp_maxd = 0.0f;
     build_anchors();
     g_sh_dp[0] = g_dp_vel[0]; g_sh_dp[1] = g_dp_vel[1]; g_sh_dp[2] = g_dp_vel[2];
     g_dp_cand_cnt = 0;
@@ -1854,6 +2073,13 @@ static void run_shadow_pass(void) {
                  g_st_rl_al, g_st_rl_sn, g_st_rl_ig, g_st_rl_un,
                  g_st_inv_bd, g_st_inv_del, sv_vp[2], sv_vp[3], g_sh_ready, g_sh_far_ready);
         glog(msg);
+        if (g_sh_obj_dp) {
+            char omsg[160];
+            snprintf(omsg, sizeof(omsg), "obj-dp f=%u hit=%u miss=%u maxd=%.2f med=(%.2f,%.2f,%.2f) prev=%d",
+                     g_frame_id, sv_odp_hit, sv_odp_miss, sv_odp_maxd,
+                     g_dp_vel[0], g_dp_vel[1], g_dp_vel[2], g_prev_cnt);
+            glog(omsg);
+        }
     }
     g_rec_cnt = 0;
     g_frame_id++;
@@ -2133,6 +2359,7 @@ static void sync_prog_shadow(struct ProgRec *pr) {
         if (pr->loc_sun_dir >= 0) C_ORIG(Uniform3f, pr->loc_sun_dir, sx, sy, sz);
     }
     if (pr->loc_rt_fx >= 0) glUniform4f(pr->loc_rt_fx, g_gi_str, g_scat_str, g_grade_str, g_sh_lift);
+    if (pr->loc_refl_fx >= 0) glUniform4f(pr->loc_refl_fx, g_spec_str, g_spec_gloss, g_fres_str, g_ice_grade);
     if (pr->loc_cam_f >= 0 || pr->loc_cam_r >= 0 || pr->loc_cam_u >= 0) {
         if (g_cam_valid && gf_abs(g_cam.fx) > 1e-4f && gf_abs(g_cam.fy) > 1e-4f) {
             float inv_fx = 1.0f / g_cam.fx;
@@ -2149,6 +2376,12 @@ static void sync_prog_shadow(struct ProgRec *pr) {
     if (g_shadow_mode > 0 && g_cam_valid && pr->has_mvp && pr->is_persp && pr->loc_to_sh >= 0) {
         build_to_shadow(pr->last_mvp, pr->last_to_sh, 1);
         C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
+    }
+    if (g_cam_valid && pr->has_mvp && pr->is_persp && pr->loc_nmat >= 0) {
+        float cr_n[16], nmat[9];
+        build_camrel(pr->last_mvp, cr_n);
+        build_nmat_from_camrel(cr_n, nmat);
+        glUniformMatrix3fv(pr->loc_nmat, 1, GL_FALSE, nmat);
     }
     if (g_shadow_mode > 0 && g_cam_valid && pr->has_mvp && pr->is_persp && pr->loc_to_sh_far >= 0 && g_sh_far_on && g_sh_far_ready) {
         float to_sh_far[16];
@@ -2215,11 +2448,13 @@ static void hook_UseProgram(GLuint program) {
         pr->loc_cam_u = glGetUniformLocation(program, "uGfxCamU");
         pr->loc_sun_dir = glGetUniformLocation(program, "uGfxSunDir");
         pr->loc_rt_fx = glGetUniformLocation(program, "uGfxRtFx");
+        pr->loc_nmat = glGetUniformLocation(program, "uGfxNMat");
+        pr->loc_refl_fx = glGetUniformLocation(program, "uGfxReflFx");
         if (pr->loc_sh_map_far >= 0) C_ORIG(Uniform1i, pr->loc_sh_map_far, 6);
         if (pr->loc_sh_map >= 0) C_ORIG(Uniform1i, pr->loc_sh_map, 7);
     }
     if (pr->loc_time >= 0) C_ORIG(Uniform1f, pr->loc_time, get_time_sec());
-    if ((g_shadow_mode > 0 || g_fog_on || g_gi_str > 0.005f || g_grade_str > 0.005f || g_sh_lift > 0.005f) && is_recv_role(pr->role)) sync_prog_shadow(pr);
+    if ((g_shadow_mode > 0 || g_fog_on || g_gi_str > 0.005f || g_grade_str > 0.005f || g_sh_lift > 0.005f || g_spec_str > 0.005f || g_fres_str > 0.005f || g_ice_grade > 0.005f) && is_recv_role(pr->role)) sync_prog_shadow(pr);
 }
 
 static void hook_UniformMatrix4fv(GLint loc, GLsizei count, GLboolean trans, const GLfloat *val) {
@@ -2286,6 +2521,7 @@ static void hook_UniformMatrix4fv(GLint loc, GLsizei count, GLboolean trans, con
         if (pr->loc_sun_dir >= 0) C_ORIG(Uniform3f, pr->loc_sun_dir, sx, sy, sz);
     }
     if (pr->loc_rt_fx >= 0) glUniform4f(pr->loc_rt_fx, g_gi_str, g_scat_str, g_grade_str, g_sh_lift);
+    if (pr->loc_refl_fx >= 0) glUniform4f(pr->loc_refl_fx, g_spec_str, g_spec_gloss, g_fres_str, g_ice_grade);
     if (pr->loc_cam_f >= 0 || pr->loc_cam_r >= 0 || pr->loc_cam_u >= 0) {
         if (g_cam_valid && gf_abs(g_cam.fx) > 1e-4f && gf_abs(g_cam.fy) > 1e-4f) {
             float inv_fx = 1.0f / g_cam.fx;
@@ -2970,24 +3206,63 @@ static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
     r->camrel_org[2] = camrel[14];
     if (pr->role == ROLE_WORLD) {
         g_world_seen = 1;
-        int dp_chg = update_dp(count, first, indices, r->vbo, r->ebo, a->ptr, r->camrel_org);
-        if (g_sh_dp_on && dp_chg && pr->loc_to_sh >= 0) {
-            float cr_sh[16];
-            memcpy(cr_sh, camrel, sizeof(cr_sh));
-            cr_sh[12] += g_sh_dp[0] - g_sh_center[0];
-            cr_sh[13] += g_sh_dp[1] - g_sh_center[1];
-            cr_sh[14] += g_sh_dp[2] - g_sh_center[2];
-            mat4_mul(pr->last_to_sh, g_light_mat, cr_sh);
-            C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
+        if (pr->loc_nmat >= 0) {
+            float nmat_d[9];
+            build_nmat_from_camrel(camrel, nmat_d);
+            glUniformMatrix3fv(pr->loc_nmat, 1, GL_FALSE, nmat_d);
         }
-        if (g_sh_dp_on && dp_chg && pr->loc_to_sh_far >= 0 && g_sh_far_on && g_sh_far_ready) {
-            float cr_f[16], ts_f[16];
-            memcpy(cr_f, camrel, sizeof(cr_f));
-            cr_f[12] += g_sh_dp[0] - g_sh_far_ren_center[0];
-            cr_f[13] += g_sh_dp[1] - g_sh_far_ren_center[1];
-            cr_f[14] += g_sh_dp[2] - g_sh_far_ren_center[2];
-            mat4_mul(ts_f, g_sh_far_ren_lmat, cr_f);
-            C_ORIG(UniformMatrix4fv, pr->loc_to_sh_far, 1, GL_FALSE, ts_f);
+        if (g_sh_dp_on && g_sh_obj_dp) {
+            float dp_use[3] = { g_dp_vel[0], g_dp_vel[1], g_dp_vel[2] };
+            if (lookup_prev_dp(count, first, indices, r->vbo, r->ebo, a->ptr, r->camrel_org, dp_use)) {
+                g_st_odp_hit++;
+                if (g_dp_smp_cnt < 64 && gf_abs(dp_use[0]) < 4.0f &&
+                    gf_abs(dp_use[1]) < 4.0f && gf_abs(dp_use[2]) < 4.0f) {
+                    g_dp_smp[g_dp_smp_cnt][0] = dp_use[0];
+                    g_dp_smp[g_dp_smp_cnt][1] = dp_use[1];
+                    g_dp_smp[g_dp_smp_cnt][2] = dp_use[2];
+                    g_dp_smp_cnt++;
+                }
+            } else {
+                g_st_odp_miss++;
+            }
+            if (pr->loc_to_sh >= 0) {
+                float cr_sh[16];
+                memcpy(cr_sh, camrel, sizeof(cr_sh));
+                cr_sh[12] += dp_use[0] - g_sh_center[0];
+                cr_sh[13] += dp_use[1] - g_sh_center[1];
+                cr_sh[14] += dp_use[2] - g_sh_center[2];
+                mat4_mul(pr->last_to_sh, g_light_mat, cr_sh);
+                C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
+            }
+            if (pr->loc_to_sh_far >= 0 && g_sh_far_on && g_sh_far_ready) {
+                float cr_f[16], ts_f[16];
+                memcpy(cr_f, camrel, sizeof(cr_f));
+                cr_f[12] += dp_use[0] - g_sh_far_ren_center[0];
+                cr_f[13] += dp_use[1] - g_sh_far_ren_center[1];
+                cr_f[14] += dp_use[2] - g_sh_far_ren_center[2];
+                mat4_mul(ts_f, g_sh_far_ren_lmat, cr_f);
+                C_ORIG(UniformMatrix4fv, pr->loc_to_sh_far, 1, GL_FALSE, ts_f);
+            }
+        } else {
+            int dp_chg = update_dp(count, first, indices, r->vbo, r->ebo, a->ptr, r->camrel_org);
+            if (g_sh_dp_on && dp_chg && pr->loc_to_sh >= 0) {
+                float cr_sh[16];
+                memcpy(cr_sh, camrel, sizeof(cr_sh));
+                cr_sh[12] += g_sh_dp[0] - g_sh_center[0];
+                cr_sh[13] += g_sh_dp[1] - g_sh_center[1];
+                cr_sh[14] += g_sh_dp[2] - g_sh_center[2];
+                mat4_mul(pr->last_to_sh, g_light_mat, cr_sh);
+                C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
+            }
+            if (g_sh_dp_on && dp_chg && pr->loc_to_sh_far >= 0 && g_sh_far_on && g_sh_far_ready) {
+                float cr_f[16], ts_f[16];
+                memcpy(cr_f, camrel, sizeof(cr_f));
+                cr_f[12] += g_sh_dp[0] - g_sh_far_ren_center[0];
+                cr_f[13] += g_sh_dp[1] - g_sh_far_ren_center[1];
+                cr_f[14] += g_sh_dp[2] - g_sh_far_ren_center[2];
+                mat4_mul(ts_f, g_sh_far_ren_lmat, cr_f);
+                C_ORIG(UniformMatrix4fv, pr->loc_to_sh_far, 1, GL_FALSE, ts_f);
+            }
         }
     }
 }
