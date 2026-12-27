@@ -570,7 +570,7 @@ static void load_cfg(void) {
     build_light_mat();
     char msg[240];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.8-st9 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.8-st10 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sun_dir[0], g_sun_dir[1], g_sun_dir[2]);
     glog(msg);
@@ -2023,7 +2023,7 @@ static void apply_sun_vote(const float v[3], GLuint prog, int role, int weight, 
         g_live_sun[0] = v[0]; g_live_sun[1] = v[1]; g_live_sun[2] = v[2];
         g_live_sun_valid = 1;
         g_sun_jump_cnt = 0;
-        if (g_sun_pick_logs < 12) {
+        if (g_sun_pick_logs < 24) {
             g_sun_pick_logs++;
             char pmsg[180];
             snprintf(pmsg, sizeof(pmsg),
@@ -2045,7 +2045,7 @@ static void apply_sun_vote(const float v[3], GLuint prog, int role, int weight, 
             if (g_sun_jump_cnt >= 2) {
                 g_live_sun[0] = v[0]; g_live_sun[1] = v[1]; g_live_sun[2] = v[2];
                 g_sun_jump_cnt = 0;
-                if (g_sun_pick_logs < 12) {
+                if (g_sun_pick_logs < 24) {
                     g_sun_pick_logs++;
                     char pmsg[180];
                     snprintf(pmsg, sizeof(pmsg),
@@ -2059,7 +2059,7 @@ static void apply_sun_vote(const float v[3], GLuint prog, int role, int weight, 
         float prev_dot = gf_dot3(g_live_sun, v);
         g_live_sun[0] = v[0]; g_live_sun[1] = v[1]; g_live_sun[2] = v[2];
         g_sun_jump_cnt = 0;
-        if (prev_dot < 0.9990f && g_sun_pick_logs < 12) {
+        if (prev_dot < 0.9990f && g_sun_pick_logs < 24) {
             g_sun_pick_logs++;
             char pmsg[180];
             snprintf(pmsg, sizeof(pmsg),
@@ -2093,15 +2093,15 @@ static void capture_main_light(GLuint prog, float x, float y, float z) {
     struct ProgRec *pr = prog_slot(prog);
     int role = pr ? (int)pr->role : -1;
     int is_sk = pr ? pr->is_skinned : 0;
-    if (role == ROLE_IGNORE || role == ROLE_SKY || is_sk) return;
+    if (role == ROLE_IGNORE || role == ROLE_SKY) return;
 
     GLint vp[4] = {0, 0, 0, 0};
     glGetIntegerv(GL_VIEWPORT, vp);
-    if (vp[2] < 400 || vp[3] < 240 || (g_max_vp_w >= 400 && vp[2] * 4 < g_max_vp_w * 3)) {
-        if (role == ROLE_WORLD && g_sun_skip_logs < 5) {
+    if (vp[2] < 400 || vp[3] < 240 || (g_max_vp_w >= 400 && vp[2] * 2 < g_max_vp_w)) {
+        if (g_sun_skip_logs < 8) {
             g_sun_skip_logs++;
-            char smsg[160];
-            snprintf(smsg, sizeof(smsg), "sun-skip(vp) p=%u vp=%dx%d maxw=%d", prog, vp[2], vp[3], g_max_vp_w);
+            char smsg[180];
+            snprintf(smsg, sizeof(smsg), "sun-skip(vp) p=%u r=%d sk=%d vp=%dx%d maxw=%d", prog, role, is_sk, vp[2], vp[3], g_max_vp_w);
             glog(smsg);
         }
         return;
@@ -2109,11 +2109,11 @@ static void capture_main_light(GLuint prog, float x, float y, float z) {
     if (glIsEnabled(GL_SCISSOR_TEST)) {
         GLint sc[4] = {0, 0, 0, 0};
         glGetIntegerv(GL_SCISSOR_BOX, sc);
-        if (sc[2] < 400 || sc[3] < 240 || (g_max_vp_w >= 400 && sc[2] * 4 < g_max_vp_w * 3)) {
-            if (role == ROLE_WORLD && g_sun_skip_logs < 5) {
+        if (sc[2] < 400 || sc[3] < 240 || (g_max_vp_w >= 400 && sc[2] * 2 < g_max_vp_w)) {
+            if (g_sun_skip_logs < 8) {
                 g_sun_skip_logs++;
-                char smsg[160];
-                snprintf(smsg, sizeof(smsg), "sun-skip(sc) p=%u sc=%dx%d maxw=%d", prog, sc[2], sc[3], g_max_vp_w);
+                char smsg[180];
+                snprintf(smsg, sizeof(smsg), "sun-skip(sc) p=%u r=%d sk=%d sc=%dx%d maxw=%d", prog, role, is_sk, sc[2], sc[3], g_max_vp_w);
                 glog(smsg);
             }
             return;
@@ -2122,6 +2122,9 @@ static void capture_main_light(GLuint prog, float x, float y, float z) {
 
     float invl = 1.0f / gf_sqrt(l2);
     float n[3] = { x * invl, y * invl, z * invl };
+    if (g_sh_auto_flip_neg && n[2] < -0.02f) {
+        n[0] = -n[0]; n[1] = -n[1]; n[2] = -n[2];
+    }
 
     int seen = 0;
     for (int i = 0; i < g_light_seen_cnt; i++) {
@@ -2134,8 +2137,8 @@ static void capture_main_light(GLuint prog, float x, float y, float z) {
         glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
         char msg[220];
         snprintf(msg, sizeof(msg),
-                 "game mainLightDir p=%u r=%d vp=%dx%d fbo=%d (%.3f,%.3f,%.3f)",
-                 prog, role, vp[2], vp[3], (int)fbo, x, y, z);
+                 "game mainLightDir p=%u r=%d sk=%d vp=%dx%d fbo=%d (%.3f,%.3f,%.3f)",
+                 prog, role, is_sk, vp[2], vp[3], (int)fbo, x, y, z);
         glog(msg);
     }
 
@@ -2156,7 +2159,7 @@ static void capture_main_light(GLuint prog, float x, float y, float z) {
                 g_vote_b[i].prog = prog;
                 g_vote_b[i].role = role;
             }
-            if (!g_live_sun_valid && is_world) apply_sun_vote(n, prog, role, g_vote_b[i].weight, 1);
+            if (!g_live_sun_valid) apply_sun_vote(n, prog, role, g_vote_b[i].weight, 1);
             return;
         }
     }
@@ -2167,7 +2170,7 @@ static void capture_main_light(GLuint prog, float x, float y, float z) {
         b->is_world = is_world;
         b->prog = prog;
         b->role = role;
-        if (!g_live_sun_valid && is_world) apply_sun_vote(n, prog, role, wt, 1);
+        if (!g_live_sun_valid) apply_sun_vote(n, prog, role, wt, 1);
     }
 }
 
