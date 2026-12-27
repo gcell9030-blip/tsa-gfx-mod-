@@ -2223,7 +2223,6 @@ static void run_shadow_pass(void) {
     GLboolean e_st = glIsEnabled(GL_STENCIL_TEST);
     GLboolean e_po = glIsEnabled(GL_POLYGON_OFFSET_FILL);
     GLboolean e_di = glIsEnabled(GL_DITHER);
-    GLboolean e_di = glIsEnabled(GL_DITHER);
     glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &sv_a0_en);
     glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &sv_a0_vbo);
     glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_SIZE, &sv_a0_sz);
@@ -2378,7 +2377,6 @@ static void run_shadow_pass(void) {
     if (e_sc) C_ORIG(Enable, GL_SCISSOR_TEST); else C_ORIG(Disable, GL_SCISSOR_TEST);
     if (e_st) C_ORIG(Enable, GL_STENCIL_TEST); else C_ORIG(Disable, GL_STENCIL_TEST);
     if (e_po) C_ORIG(Enable, GL_POLYGON_OFFSET_FILL); else C_ORIG(Disable, GL_POLYGON_OFFSET_FILL);
-    if (e_di) C_ORIG(Enable, GL_DITHER); else C_ORIG(Disable, GL_DITHER);
     if (e_di) C_ORIG(Enable, GL_DITHER); else C_ORIG(Disable, GL_DITHER);
 
     C_ORIG(ActiveTexture, GL_TEXTURE0);
