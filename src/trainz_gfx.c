@@ -711,7 +711,7 @@ static void load_cfg(void) {
     }
     char msg[600];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.18 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fxc=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.19 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fxc=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_far_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sh_poly_f, g_sh_poly_u, g_sh_obj_dp, g_sh_exact_prev, g_sh_fix_cam,
              g_fog_on, g_fog_start, g_fog_end, g_fog_density, g_fog_curve,
@@ -1561,7 +1561,7 @@ static const struct PrevRec *lookup_prev_rec(
             if (d > dr) dr = d;
         }
     }
-    if (dr > 0.45f) return NULL;
+    if (dr > ((m_cnt == 1) ? 0.85f : 0.45f)) return NULL;
     if (out_dp) { out_dp[0] = bdx; out_dp[1] = bdy; out_dp[2] = bdz; }
     if (out_dr) *out_dr = dr;
     return best;
@@ -1844,14 +1844,15 @@ static uint32_t draw_shadow_records(const float center[3], const float lmat[16],
     return played;
 }
 
-#define WREF_CAP 64
-#define WCAM_MAX 192
+#define WREF_CAP 128
+#define WCAM_MAX 512
 struct WRefRec {
     GLuint vbo, ebo;
     GLsizei count;
     GLint first;
     const void *indices;
     const void *pos_ptr;
+    uint32_t last_seen;
 };
 struct WCamCand {
     struct CamBasis cb;
@@ -1862,6 +1863,9 @@ struct WCamCand {
 static struct WRefRec g_wref[WREF_CAP];
 static int g_wref_cnt = 0;
 static struct WCamCand g_wcand[WCAM_MAX];
+static int g_uniq_bk[PREV_BK];
+static int g_uniq_next[PREV_CAP];
+static int g_wld_miss_logs = 0;
 
 static float cam_rot_diff(const struct CamBasis *a, const struct CamBasis *b) {
     float d = 0.0f, t;
@@ -1889,12 +1893,14 @@ static int find_wref_id(const struct DrawRec *r) {
     return -1;
 }
 
-static int is_uniq_in_frame(int idx) {
+static int is_uniq_fast(int idx) {
+    if (idx < 0 || idx >= PREV_CAP) return 0;
     const struct DrawRec *r = &g_rec[idx];
-    for (int j = 0; j < g_rec_cnt; j++) {
+    uint32_t h = prev_hash(r->vbo, r->ebo, r->count, r->first, r->indices, r->pos_ptr, r->role);
+    for (int j = g_uniq_bk[h]; j >= 0; j = g_uniq_next[j]) {
         if (j == idx || !g_rec[j].valid) continue;
         const struct DrawRec *q = &g_rec[j];
-        if (q->vbo == r->vbo && q->ebo == r->ebo &&
+        if (q->role == r->role && q->vbo == r->vbo && q->ebo == r->ebo &&
             q->count == r->count && q->first == r->first &&
             q->indices == r->indices && q->pos_ptr == r->pos_ptr)
             return 0;
@@ -1903,14 +1909,30 @@ static int is_uniq_in_frame(int idx) {
 }
 
 static void add_wref(const struct DrawRec *r) {
-    if (g_wref_cnt >= WREF_CAP || find_wref_id(r) >= 0) return;
-    g_wref[g_wref_cnt].vbo = r->vbo;
-    g_wref[g_wref_cnt].ebo = r->ebo;
-    g_wref[g_wref_cnt].count = r->count;
-    g_wref[g_wref_cnt].first = r->first;
-    g_wref[g_wref_cnt].indices = r->indices;
-    g_wref[g_wref_cnt].pos_ptr = r->pos_ptr;
-    g_wref_cnt++;
+    int id = find_wref_id(r);
+    if (id >= 0) {
+        g_wref[id].last_seen = g_frame_id;
+        return;
+    }
+    if (g_wref_cnt < WREF_CAP) {
+        id = g_wref_cnt++;
+    } else if (r->count >= 90) {
+        uint32_t oldest_age = 45u;
+        for (int i = 0; i < WREF_CAP; i++) {
+            uint32_t age = g_frame_id - g_wref[i].last_seen;
+            if (age > oldest_age) { oldest_age = age; id = i; }
+        }
+        if (id < 0) return;
+    } else {
+        return;
+    }
+    g_wref[id].vbo = r->vbo;
+    g_wref[id].ebo = r->ebo;
+    g_wref[id].count = r->count;
+    g_wref[id].first = r->first;
+    g_wref[id].indices = r->indices;
+    g_wref[id].pos_ptr = r->pos_ptr;
+    g_wref[id].last_seen = g_frame_id;
 }
 
 static void recompute_dp_vel_clean(void) {
@@ -1938,14 +1960,27 @@ static void recompute_dp_vel_clean(void) {
 
 static void fix_cam_from_world(void) {
     if (!g_sh_fix_cam || !g_cam_valid || g_rec_cnt <= 0) return;
-    int nc = 0;
-    for (int pass = 0; pass < 2 && nc < WCAM_MAX; pass++) {
-        for (int i = 0; i < g_rec_cnt && nc < WCAM_MAX; i++) {
+    int ulim = (g_rec_cnt < PREV_CAP) ? g_rec_cnt : PREV_CAP;
+    for (int k = 0; k < PREV_BK; k++) g_uniq_bk[k] = -1;
+    for (int i = 0; i < ulim; i++) {
+        const struct DrawRec *r = &g_rec[i];
+        if (!r->valid) { g_uniq_next[i] = -1; continue; }
+        uint32_t h = prev_hash(r->vbo, r->ebo, r->count, r->first, r->indices, r->pos_ptr, r->role);
+        g_uniq_next[i] = g_uniq_bk[h];
+        g_uniq_bk[h] = i;
+    }
+
+    int nc = 0, seen_wr = 0;
+    float max_cdr = 0.0f;
+    for (int pass = 0; pass < 3 && nc < WCAM_MAX; pass++) {
+        for (int i = 0; i < ulim && nc < WCAM_MAX; i++) {
             const struct DrawRec *r = &g_rec[i];
             if (!r->valid || r->role != ROLE_WORLD || !r->has_mvp) continue;
-            if (!is_uniq_in_frame(i)) continue;
+            if (!is_uniq_fast(i)) continue;
             int wid = find_wref_id(r);
-            if ((pass == 0 && wid < 0) || (pass == 1 && wid >= 0)) continue;
+            if (pass == 0 && wid < 0) continue;
+            if (pass == 1 && (wid >= 0 || r->count < 90)) continue;
+            if (pass == 2 && (wid >= 0 || r->count >= 90)) continue;
             if (!is_persp_mat(r->mvp)) continue;
             struct CamBasis cb;
             if (!extract_cam(r->mvp, &cb)) continue;
@@ -1953,8 +1988,14 @@ static void fix_cam_from_world(void) {
             if (gf_abs(cb.fx - g_cam.fx) > g_cam.fx * 0.02f ||
                 gf_abs(cb.fy - g_cam.fy) > g_cam.fy * 0.02f) continue;
             float dr = cam_rot_diff(&cb, &g_cam);
-            if (dr > 0.35f) continue;
-            if (pass == 1 && dr < 0.003f && r->count >= 30) add_wref(r);
+            if (dr > max_cdr) max_cdr = dr;
+            if (dr > 0.65f) continue;
+            if (wid >= 0) {
+                g_wref[wid].last_seen = g_frame_id;
+                seen_wr++;
+            } else if (dr < 0.0025f && r->count >= 60) {
+                add_wref(r);
+            }
             g_wcand[nc].cb = cb;
             g_wcand[nc].org[0] = r->camrel_org[0];
             g_wcand[nc].org[1] = r->camrel_org[1];
@@ -1965,13 +2006,23 @@ static void fix_cam_from_world(void) {
         }
     }
     if (nc <= 0) {
+        if (g_wld_miss_logs < 12 && (g_frame_id % 10u) == 0u) {
+            g_wld_miss_logs++;
+            char mmsg[180];
+            snprintf(mmsg, sizeof(mmsg), "wld-miss f=%u nc=0 rec=%d wref=%d cdr=%.3f",
+                     g_frame_id, g_rec_cnt, g_wref_cnt, max_cdr);
+            glog(mmsg);
+        }
         recompute_dp_vel_clean();
         return;
     }
+
     int best_i = -1, best_wr = 0, best_tot = 0;
     float best_dr = 9.0f, best_spread = 0.0f;
+    int max_wc = 0, max_tc = 0;
+    float max_sp = 0.0f;
     for (int i = 0; i < nc; i++) {
-        uint64_t wmask = 0ULL;
+        uint64_t wmask0 = 0ULL, wmask1 = 0ULL;
         int tc = 0;
         float minx = g_wcand[i].org[0], maxx = minx;
         float miny = g_wcand[i].org[1], maxy = miny;
@@ -1980,17 +2031,22 @@ static void fix_cam_from_world(void) {
             if (cam_rot_diff(&g_wcand[i].cb, &g_wcand[j].cb) > 0.0015f) continue;
             tc++;
             if (g_wcand[j].wid >= 0 && g_wcand[j].wid < 64) {
-                wmask |= (1ULL << g_wcand[j].wid);
+                wmask0 |= (1ULL << g_wcand[j].wid);
+            } else if (g_wcand[j].wid >= 64 && g_wcand[j].wid < 128) {
+                wmask1 |= (1ULL << (g_wcand[j].wid - 64));
             }
             float ox = g_wcand[j].org[0], oy = g_wcand[j].org[1], oz = g_wcand[j].org[2];
             if (ox < minx) minx = ox; if (ox > maxx) maxx = ox;
             if (oy < miny) miny = oy; if (oy > maxy) maxy = oy;
             if (oz < minz) minz = oz; if (oz > maxz) maxz = oz;
         }
-        int wc = popcnt64(wmask);
+        int wc = popcnt64(wmask0) + popcnt64(wmask1);
         float sp = maxx - minx;
         if (maxy - miny > sp) sp = maxy - miny;
         if (maxz - minz > sp) sp = maxz - minz;
+        if (wc > max_wc) max_wc = wc;
+        if (tc > max_tc) max_tc = tc;
+        if (sp > max_sp) max_sp = sp;
         int ok = (wc >= 2 && sp >= 100.0f) || (tc >= 3 && sp >= 200.0f);
         if (!ok) continue;
         int better = 0;
@@ -2004,9 +2060,17 @@ static void fix_cam_from_world(void) {
         }
     }
     if (best_i < 0) {
+        if (g_wld_miss_logs < 12 && (g_frame_id % 10u) == 0u) {
+            g_wld_miss_logs++;
+            char mmsg[200];
+            snprintf(mmsg, sizeof(mmsg), "wld-miss f=%u nc=%d seen=%d wref=%d mwc=%d mtc=%d msp=%.1f cdr=%.3f",
+                     g_frame_id, nc, seen_wr, g_wref_cnt, max_wc, max_tc, max_sp, max_cdr);
+            glog(mmsg);
+        }
         recompute_dp_vel_clean();
         return;
     }
+
     float sr[3] = {0}, su[3] = {0}, sf[3] = {0};
     int ac = 0;
     for (int j = 0; j < nc; j++) {
