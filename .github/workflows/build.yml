@@ -1,0 +1,29 @@
+name: Build libtrainz_gfx
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile armeabi-v7a
+        run: |
+          NDK=$(ls -d /usr/local/lib/android/sdk/ndk/27.* 2>/dev/null | sort -V | tail -n1 || true)
+          if [ -z "$NDK" ]; then
+            NDK="${ANDROID_NDK_LATEST_HOME:-$(ls -d /usr/local/lib/android/sdk/ndk/* | sort -V | tail -n1)}"
+          fi
+          echo "Using NDK: $NDK"
+          CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi21-clang"
+          mkdir -p build
+          "$CC" -shared -fPIC -O2 -Wall -Wextra -Wno-unused-parameter \
+            src/trainz_gfx.c -o build/libtrainz_gfx.so \
+            -llog -lGLESv2 -lEGL -ldl
+          ls -lh build/libtrainz_gfx.so
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d build/libtrainz_gfx.so | grep NEEDED
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libtrainz_gfx-armeabi-v7a
+          path: build/libtrainz_gfx.so
