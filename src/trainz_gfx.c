@@ -141,7 +141,7 @@ static float g_sh_depth = 260.0f;
 static float g_sh_str = 0.72f;
 static float g_sh_bias = 0.0005f;
 static int g_sh_far_on = 1;
-static int g_sh_far_size = 2048;
+static int g_sh_far_size = 1024;
 static float g_sh_far_range = 1200.0f;
 static float g_sh_far_depth = 1800.0f;
 static float g_sh_far_focus = 0.66f;
@@ -309,6 +309,8 @@ static GLuint g_sh_far_fbo = 0;
 static GLuint g_sh_far_tex = 0;
 static GLuint g_sh_far_rb = 0;
 static int g_sh_far_ready = 0;
+static int g_sh_far_dirty = 1;
+static uint32_t g_sh_far_last_f = 0;
 static GLuint g_dp_prog = 0;
 static GLint g_dp_loc_mvp = -1;
 static int g_sh_init_tried = 0;
@@ -453,6 +455,7 @@ static void build_light_mat_ex(float out[16], float range, float depth) {
 static void build_light_mat(void) {
     build_light_mat_ex(g_light_mat, g_sh_range, g_sh_depth);
     build_light_mat_ex(g_light_mat_far, g_sh_far_range, g_sh_far_depth);
+    g_sh_far_dirty = 1;
     g_sun_ver++;
 }
 static void build_camrel(const float mvp[16], float camrel[16]) {
@@ -564,7 +567,7 @@ static void load_cfg(void) {
     build_light_mat();
     char msg[240];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.8-st6 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.8-st7 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sun_dir[0], g_sun_dir[1], g_sun_dir[2]);
     glog(msg);
@@ -1399,8 +1402,7 @@ static uint32_t draw_shadow_records(const float center[3], const float lmat[16],
             }
         }
         int use_cut = (r->role == ROLE_ALPHA && g_dp_aprog && g_sh_alpha_cut > 0.005f &&
-                       r->has_uv && r->uv_vbo != 0 && r->tex0 != 0 &&
-                       glIsBuffer(r->uv_vbo) && glIsTexture(r->tex0));
+                       r->has_uv && r->uv_vbo != 0 && r->tex0 != 0);
         if (use_cut != cur_dp_a) {
             cur_dp_a = use_cut;
             if (use_cut) {
@@ -1525,14 +1527,20 @@ static void run_shadow_pass(void) {
     C_ORIG(DisableVertexAttribArray, 1);
 
     if (g_sh_far_on && g_sh_far_fbo) {
-        glBindFramebuffer(GL_FRAMEBUFFER, g_sh_far_fbo);
-        C_ORIG(Viewport, 0, 0, g_sh_far_size, g_sh_far_size);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        if (draw_shadow_records(g_sh_center_far, g_light_mat_far, NULL, NULL, NULL) > 0)
-            g_sh_far_ready = 1;
-        glBindFramebuffer(GL_FRAMEBUFFER, g_sh_fbo);
-        C_ORIG(Viewport, 0, 0, g_sh_size, g_sh_size);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        int do_far = (!g_sh_far_ready || g_sh_far_dirty || (g_frame_id - g_sh_far_last_f) >= 4);
+        if (do_far) {
+            glBindFramebuffer(GL_FRAMEBUFFER, g_sh_far_fbo);
+            C_ORIG(Viewport, 0, 0, g_sh_far_size, g_sh_far_size);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            if (draw_shadow_records(g_sh_center_far, g_light_mat_far, NULL, NULL, NULL) > 0) {
+                g_sh_far_ready = 1;
+                g_sh_far_dirty = 0;
+                g_sh_far_last_f = g_frame_id;
+            }
+            glBindFramebuffer(GL_FRAMEBUFFER, g_sh_fbo);
+            C_ORIG(Viewport, 0, 0, g_sh_size, g_sh_size);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        }
     }
     uint32_t al_play = 0, al_cut = 0, al_nocut = 0;
     uint32_t played = draw_shadow_records(g_sh_center, g_light_mat, &al_play, &al_cut, &al_nocut);
@@ -1825,15 +1833,14 @@ static GLuint g_sh_prog_seen[12];
 static int g_sh_prog_cnt = 0;
 static void sync_prog_shadow(struct ProgRec *pr) {
     if (g_sh_ready) {
-        GLint cur_at = GL_TEXTURE0;
-        glGetIntegerv(GL_ACTIVE_TEXTURE, &cur_at);
+        GLenum cur_at = g_active_tex ? g_active_tex : GL_TEXTURE0;
         C_ORIG(ActiveTexture, GL_TEXTURE7);
         C_ORIG(BindTexture, GL_TEXTURE_2D, g_sh_tex);
         if (g_sh_far_ready && g_sh_far_tex) {
             C_ORIG(ActiveTexture, GL_TEXTURE6);
             C_ORIG(BindTexture, GL_TEXTURE_2D, g_sh_far_tex);
         }
-        C_ORIG(ActiveTexture, (GLenum)cur_at);
+        C_ORIG(ActiveTexture, cur_at);
         g_tex7_dirty = 0;
     }
     if (pr->sync_frame != g_frame_id) {
@@ -2118,7 +2125,7 @@ static void capture_main_light(GLuint prog, float x, float y, float z) {
         } else if (g_sun_jump_last_frame != g_frame_id) {
             g_sun_jump_last_frame = g_frame_id;
             g_sun_jump_cnt++;
-            if (g_sun_jump_cnt >= 30) {
+            if (g_sun_jump_cnt >= 3) {
                 g_live_sun[0] = pick->cur[0]; g_live_sun[1] = pick->cur[1]; g_live_sun[2] = pick->cur[2];
                 g_sun_jump_cnt = 0;
             }
