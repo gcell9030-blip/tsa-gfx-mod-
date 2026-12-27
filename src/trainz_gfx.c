@@ -626,7 +626,7 @@ static void load_cfg(void) {
     build_light_mat();
     char msg[360];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.10 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.11 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias,
              g_fog_on, g_fog_start, g_fog_end, g_fog_density, g_fog_curve,
@@ -2717,17 +2717,34 @@ static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
     }
 }
 
-#define TSWAY_CAP 1024
-#define TSWAY_BK  128
-#define TSWAY_SMP 63
+#define TSWAY_CAP     2560
+#define TSWAY_BK      512
+#define TSWAY_SMP     95
+#define TSWAY_MAX_GRP 16
 
 struct TObjRec {
     GLuint vbo;
     unsigned long idx;
     GLsizei count;
+    int role;
     float org[3];
+    float ema_vel[3];
     float ema_spd;
     int conf;
+    int used;
+};
+
+struct TGrpRec {
+    float P[3];
+    float ema_vel[3];
+    float ema_spd;
+    float d_hat[2];
+    float ph;
+    float roll;
+    float bob_z;
+    int conf;
+    int seed_cnt;
+    GLuint seed_vbo;
     int used;
 };
 
@@ -2736,6 +2753,12 @@ static int g_tobj_cnt[2] = { 0, 0 };
 static int g_tobj_cur = 0;
 static int g_tobj_head[TSWAY_BK];
 static int g_tobj_next[TSWAY_CAP];
+
+static struct TGrpRec g_tgrp[TSWAY_MAX_GRP];
+static int g_tgrp_cnt = 0;
+static struct TGrpRec g_tgrp_prev[TSWAY_MAX_GRP];
+static int g_tgrp_prev_cnt = 0;
+
 static uint32_t g_tsway_frame = 0xFFFFFFFFu;
 static float g_ts_smp[TSWAY_SMP][3];
 static int g_ts_smp_cnt = 0;
@@ -2743,10 +2766,13 @@ static float g_ts_far_smp[TSWAY_SMP][3];
 static int g_ts_far_cnt = 0;
 static float g_ts_cam_d[3] = { 0.0f, 0.0f, 0.0f };
 static int g_ts_cam_ok = 0;
+
 static GLint g_ts_saved_loc = -1;
 static float g_ts_saved_mvp[16];
-static int g_ts_logs = 0;
-static uint32_t g_ts_last_log_f = 0;
+static int g_ts_grp_logs = 0;
+static int g_ts_child_logs = 0;
+static uint32_t g_ts_last_grp_f = 0;
+static uint32_t g_ts_last_child_f = 0;
 
 static float ts_med(float a[], int n) {
     for (int i = 1; i < n; i++) {
@@ -2765,6 +2791,159 @@ static unsigned int ts_hash(GLuint vbo, GLsizei count, unsigned long idx) {
     return h & (TSWAY_BK - 1);
 }
 
+static int ts_inv3(const float c0[3], const float c1[3], const float c2[3], float inv[9]) {
+    float l0 = gf_sqrt(c0[0] * c0[0] + c0[1] * c0[1] + c0[2] * c0[2]);
+    float l1 = gf_sqrt(c1[0] * c1[0] + c1[1] * c1[1] + c1[2] * c1[2]);
+    float l2 = gf_sqrt(c2[0] * c2[0] + c2[1] * c2[1] + c2[2] * c2[2]);
+    if (l0 < 1e-4f || l1 < 1e-4f || l2 < 1e-4f) return 0;
+    float a00 = c0[0], a01 = c1[0], a02 = c2[0];
+    float a10 = c0[1], a11 = c1[1], a12 = c2[1];
+    float a20 = c0[2], a21 = c1[2], a22 = c2[2];
+    float d0 = a11 * a22 - a12 * a21;
+    float d1 = a12 * a20 - a10 * a22;
+    float d2 = a10 * a21 - a11 * a20;
+    float det = a00 * d0 + a01 * d1 + a02 * d2;
+    if (gf_abs(det) < 0.05f * l0 * l1 * l2) return 0;
+    float id = 1.0f / det;
+    inv[0] = d0 * id;
+    inv[1] = (a02 * a21 - a01 * a22) * id;
+    inv[2] = (a01 * a12 - a02 * a11) * id;
+    inv[3] = d1 * id;
+    inv[4] = (a00 * a22 - a02 * a20) * id;
+    inv[5] = (a02 * a10 - a00 * a12) * id;
+    inv[6] = d2 * id;
+    inv[7] = (a01 * a20 - a00 * a21) * id;
+    inv[8] = (a00 * a11 - a01 * a10) * id;
+    return 1;
+}
+
+static void tsway_build_groups(int prev, int np) {
+    for (int k = 0; k < g_tgrp_cnt; k++) g_tgrp_prev[k] = g_tgrp[k];
+    g_tgrp_prev_cnt = g_tgrp_cnt;
+    for (int k = 0; k < g_tgrp_prev_cnt; k++) g_tgrp_prev[k].used = 0;
+    g_tgrp_cnt = 0;
+    if (!g_ts_cam_ok) return;
+
+    int picked[TSWAY_CAP];
+    memset(picked, 0, (size_t)np * sizeof(int));
+
+    for (int pass = 0; pass < TSWAY_MAX_GRP; pass++) {
+        int best_i = -1;
+        int best_cnt = 0;
+        for (int i = 0; i < np; i++) {
+            if (picked[i]) continue;
+            struct TObjRec *o = &g_tobj[prev][i];
+            if (o->vbo == 0 || o->count < g_tsway_min_cnt) continue;
+            if (o->role == ROLE_IGNORE || o->role == ROLE_SKY) continue;
+            if (o->conf < 4 || o->ema_spd < 0.025f || o->ema_spd > 3.5f) continue;
+            float d2 = o->org[0] * o->org[0] + o->org[1] * o->org[1] + o->org[2] * o->org[2];
+            if (d2 > 25600.0f) continue;
+            if (o->count > best_cnt) {
+                best_cnt = o->count;
+                best_i = i;
+            }
+        }
+        if (best_i < 0) break;
+        picked[best_i] = 1;
+        struct TObjRec *sd = &g_tobj[prev][best_i];
+
+        float px = sd->org[0] + g_ts_cam_d[0] + sd->ema_vel[0];
+        float py = sd->org[1] + g_ts_cam_d[1] + sd->ema_vel[1];
+        float pz = sd->org[2] + g_ts_cam_d[2] + sd->ema_vel[2];
+
+        int merged = 0;
+        for (int k = 0; k < g_tgrp_cnt; k++) {
+            struct TGrpRec *g = &g_tgrp[k];
+            float ex = px - g->P[0], ey = py - g->P[1], ez = pz - g->P[2];
+            if (ex * ex + ey * ey < 81.0f && gf_abs(ez) < 4.5f) {
+                float dvx = sd->ema_vel[0] - g->ema_vel[0];
+                float dvy = sd->ema_vel[1] - g->ema_vel[1];
+                float dvz = sd->ema_vel[2] - g->ema_vel[2];
+                float tol = 0.08f + 0.35f * g->ema_spd;
+                if (dvx * dvx + dvy * dvy + dvz * dvz < tol * tol) {
+                    merged = 1;
+                    break;
+                }
+            }
+        }
+        if (merged) continue;
+
+        struct TGrpRec *g = &g_tgrp[g_tgrp_cnt++];
+        g->P[0] = px; g->P[1] = py; g->P[2] = pz;
+        g->ema_vel[0] = sd->ema_vel[0];
+        g->ema_vel[1] = sd->ema_vel[1];
+        g->ema_vel[2] = sd->ema_vel[2];
+        g->ema_spd = sd->ema_spd;
+        g->conf = sd->conf;
+        g->seed_cnt = sd->count;
+        g->seed_vbo = sd->vbo;
+        g->used = 0;
+
+        float hlen = gf_sqrt(g->ema_vel[0] * g->ema_vel[0] + g->ema_vel[1] * g->ema_vel[1]);
+        float cur_dx = (hlen > 0.015f) ? (g->ema_vel[0] / hlen) : 1.0f;
+        float cur_dy = (hlen > 0.015f) ? (g->ema_vel[1] / hlen) : 0.0f;
+
+        int match_p = -1;
+        float best_pd2 = 16.0f;
+        for (int k = 0; k < g_tgrp_prev_cnt; k++) {
+            struct TGrpRec *pg = &g_tgrp_prev[k];
+            if (pg->used) continue;
+            float ppx = pg->P[0] + g_ts_cam_d[0] + pg->ema_vel[0];
+            float ppy = pg->P[1] + g_ts_cam_d[1] + pg->ema_vel[1];
+            float ppz = pg->P[2] + g_ts_cam_d[2] + pg->ema_vel[2];
+            float ex = px - ppx, ey = py - ppy, ez = pz - ppz;
+            float e2 = ex * ex + ey * ey + ez * ez;
+            if (e2 < best_pd2) { best_pd2 = e2; match_p = k; }
+        }
+
+        if (match_p >= 0) {
+            struct TGrpRec *pg = &g_tgrp_prev[match_p];
+            pg->used = 1;
+            g->ph = pg->ph;
+            if (hlen > 0.015f) {
+                if (cur_dx * pg->d_hat[0] + cur_dy * pg->d_hat[1] < 0.0f) {
+                    cur_dx = -cur_dx;
+                    cur_dy = -cur_dy;
+                }
+                float bx = pg->d_hat[0] * 0.85f + cur_dx * 0.15f;
+                float by = pg->d_hat[1] * 0.85f + cur_dy * 0.15f;
+                float bl = gf_sqrt(bx * bx + by * by);
+                if (bl > 1e-4f) { g->d_hat[0] = bx / bl; g->d_hat[1] = by / bl; }
+                else { g->d_hat[0] = pg->d_hat[0]; g->d_hat[1] = pg->d_hat[1]; }
+            } else {
+                g->d_hat[0] = pg->d_hat[0];
+                g->d_hat[1] = pg->d_hat[1];
+            }
+        } else {
+            unsigned int phh = ((unsigned int)sd->vbo * 2654435761u) ^ (unsigned int)sd->count;
+            g->ph = (float)(phh & 1023u) * (6.2831853f / 1024.0f);
+            g->d_hat[0] = cur_dx;
+            g->d_hat[1] = cur_dy;
+        }
+
+        float spd_t = gf_clamp((g->ema_spd - 0.02f) / 0.30f, 0.0f, 1.0f);
+        float conf_t = gf_clamp((float)(g->conf - 3) / 6.0f, 0.0f, 1.0f);
+        float w = spd_t * conf_t * gf_clamp(g_tsway_amp, 0.0f, 2.5f);
+        float t = get_time_sec() * g_tsway_speed;
+        float ph = g->ph;
+        g->roll = gf_clamp((0.0055f * gf_sin(t * 1.95f + ph) + 0.0028f * gf_sin(t * 3.85f + ph * 1.7f)) * w,
+                           -0.026f, 0.026f);
+        g->bob_z = (0.0065f * gf_sin(t * 5.20f + ph * 1.3f) + 0.0030f * gf_sin(t * 10.70f + ph * 2.1f)) * w;
+    }
+
+    if (g_tgrp_cnt > 0 && g_ts_grp_logs < 12 && (g_frame_id - g_ts_last_grp_f) >= 25) {
+        g_ts_grp_logs++;
+        g_ts_last_grp_f = g_frame_id;
+        struct TGrpRec *g = &g_tgrp[0];
+        char gmsg[240];
+        snprintf(gmsg, sizeof(gmsg),
+                 "tsway-grp n=%d P=(%.1f,%.1f,%.1f) cnt=%d vbo=%u v=%.3f d=(%.2f,%.2f) roll=%.2fdeg bob=%.3f",
+                 g_tgrp_cnt, g->P[0], g->P[1], g->P[2], g->seed_cnt, g->seed_vbo,
+                 g->ema_spd, g->d_hat[0], g->d_hat[1], g->roll * 57.2958f, g->bob_z);
+        glog(gmsg);
+    }
+}
+
 static void tsway_begin_frame(void) {
     int prev = g_tobj_cur;
     int use_far = (g_ts_far_cnt >= 9);
@@ -2779,7 +2958,7 @@ static void tsway_begin_frame(void) {
         float mx = ts_med(ax, n);
         float my = ts_med(ay, n);
         float mz = ts_med(az, n);
-        if (mx * mx + my * my + mz * mz < 2500.0f) {
+        if (mx * mx + my * my + mz * mz < 9.0f) {
             g_ts_cam_d[0] = mx; g_ts_cam_d[1] = my; g_ts_cam_d[2] = mz;
             g_ts_cam_ok = 1;
         } else {
@@ -2791,8 +2970,10 @@ static void tsway_begin_frame(void) {
         g_ts_cam_ok = 0;
     }
 
-    for (int i = 0; i < TSWAY_BK; i++) g_tobj_head[i] = -1;
     int np = g_tobj_cnt[prev];
+    tsway_build_groups(prev, np);
+
+    for (int i = 0; i < TSWAY_BK; i++) g_tobj_head[i] = -1;
     for (int i = 0; i < np; i++) {
         g_tobj[prev][i].used = 0;
         unsigned int h = ts_hash(g_tobj[prev][i].vbo, g_tobj[prev][i].count, g_tobj[prev][i].idx);
@@ -2807,17 +2988,17 @@ static void tsway_begin_frame(void) {
     g_tsway_frame = g_frame_id;
 }
 
-static int tsway_apply_before_draw(GLenum mode, GLsizei count, const void *indices) {
+static int tsway_apply_before_draw(GLenum mode, GLsizei count, unsigned long idx_k) {
     if (!g_tsway_on || !g_cfg_enabled || g_in_sh_pass || !g_cam_valid || !g_cur_prog) return 0;
-    if (g_tsway_amp <= 0.001f || count < g_tsway_min_cnt) return 0;
+    if (g_tsway_amp <= 0.001f || count < 3) return 0;
     if (mode != GL_TRIANGLES && mode != GL_TRIANGLE_STRIP) return 0;
     if (g_vp_w < 400 || g_vp_h < 240 || (g_max_vp_w >= 400 && g_vp_w * 2 < g_max_vp_w)) return 0;
     struct ProgRec *pr = prog_slot(g_cur_prog);
-    if (!pr || !pr->has_mvp || !pr->is_persp || pr->loc_mvp < 0 || !is_recv_role(pr->role)) return 0;
-    if (pr->loc_pos < 0 || pr->loc_pos >= MAX_ATTR) return 0;
-    GLuint vbo = g_attr[pr->loc_pos].vbo;
-    if (!vbo) return 0;
+    if (!pr || !pr->has_mvp || !pr->is_persp || pr->loc_mvp < 0) return 0;
+    if (pr->role == ROLE_IGNORE || pr->role == ROLE_SKY) return 0;
     if (gf_abs(g_cam.fx) < 1e-4f || gf_abs(g_cam.fy) < 1e-4f) return 0;
+
+    GLuint vbo = (pr->loc_pos >= 0 && pr->loc_pos < MAX_ATTR) ? g_attr[pr->loc_pos].vbo : 0;
 
     if (g_tsway_frame != g_frame_id) tsway_begin_frame();
     int cur = g_tobj_cur;
@@ -2831,7 +3012,6 @@ static int tsway_apply_before_draw(GLenum mode, GLsizei count, const void *indic
     if (dist2 > 1e8f) return 0;
     float dist = gf_sqrt(dist2);
 
-    unsigned long idx_k = (unsigned long)indices;
     unsigned int h = ts_hash(vbo, count, idx_k);
     int best_i = -1;
     float best_d2 = 25.0f;
@@ -2851,10 +3031,12 @@ static int tsway_apply_before_draw(GLenum mode, GLsizei count, const void *indic
     rec->vbo = vbo;
     rec->idx = idx_k;
     rec->count = count;
+    rec->role = pr->role;
     rec->org[0] = org[0]; rec->org[1] = org[1]; rec->org[2] = org[2];
     rec->used = 0;
 
     if (best_i < 0) {
+        rec->ema_vel[0] = rec->ema_vel[1] = rec->ema_vel[2] = 0.0f;
         rec->ema_spd = 0.0f;
         rec->conf = 0;
         return 0;
@@ -2865,13 +3047,13 @@ static int tsway_apply_before_draw(GLenum mode, GLsizei count, const void *indic
     float dx = org[0] - pv->org[0];
     float dy = org[1] - pv->org[1];
     float dz = org[2] - pv->org[2];
-    if (g_ts_smp_cnt < TSWAY_SMP) {
+    if (count >= g_tsway_min_cnt && pr->role == ROLE_WORLD && g_ts_smp_cnt < TSWAY_SMP) {
         g_ts_smp[g_ts_smp_cnt][0] = dx;
         g_ts_smp[g_ts_smp_cnt][1] = dy;
         g_ts_smp[g_ts_smp_cnt][2] = dz;
         g_ts_smp_cnt++;
     }
-    if (dist > 35.0f && g_ts_far_cnt < TSWAY_SMP) {
+    if (dist > 25.0f && count >= g_tsway_min_cnt && pr->role == ROLE_WORLD && g_ts_far_cnt < TSWAY_SMP) {
         g_ts_far_smp[g_ts_far_cnt][0] = dx;
         g_ts_far_smp[g_ts_far_cnt][1] = dy;
         g_ts_far_smp[g_ts_far_cnt][2] = dz;
@@ -2879,6 +3061,7 @@ static int tsway_apply_before_draw(GLenum mode, GLsizei count, const void *indic
     }
 
     if (!g_ts_cam_ok) {
+        rec->ema_vel[0] = rec->ema_vel[1] = rec->ema_vel[2] = 0.0f;
         rec->ema_spd = 0.0f;
         rec->conf = 0;
         return 0;
@@ -2888,44 +3071,86 @@ static int tsway_apply_before_draw(GLenum mode, GLsizei count, const void *indic
     float ry = dy - g_ts_cam_d[1];
     float rz = dz - g_ts_cam_d[2];
     float rel_spd = gf_sqrt(rx * rx + ry * ry + rz * rz);
-    if (rel_spd > 0.025f && rel_spd < 4.5f) {
+    if (rel_spd > 0.025f && rel_spd < 3.5f) {
         rec->conf = (pv->conf + 2 > 12) ? 12 : (pv->conf + 2);
-        rec->ema_spd = pv->ema_spd * 0.78f + rel_spd * 0.22f;
+        rec->ema_vel[0] = pv->ema_vel[0] * 0.72f + rx * 0.28f;
+        rec->ema_vel[1] = pv->ema_vel[1] * 0.72f + ry * 0.28f;
+        rec->ema_vel[2] = pv->ema_vel[2] * 0.72f + rz * 0.28f;
+        rec->ema_spd = pv->ema_spd * 0.72f + rel_spd * 0.28f;
     } else {
         rec->conf = (pv->conf > 0) ? (pv->conf - 1) : 0;
+        rec->ema_vel[0] = pv->ema_vel[0] * 0.85f;
+        rec->ema_vel[1] = pv->ema_vel[1] * 0.85f;
+        rec->ema_vel[2] = pv->ema_vel[2] * 0.85f;
         rec->ema_spd = pv->ema_spd * 0.85f;
     }
 
-    if (rec->conf < 4 || dist > 160.0f) return 0;
+    if (rec->conf < 2 || g_tgrp_cnt <= 0 || dist > 165.0f) return 0;
 
-    float c0l2 = camrel[0] * camrel[0] + camrel[1] * camrel[1] + camrel[2] * camrel[2];
-    float c2l2 = camrel[8] * camrel[8] + camrel[9] * camrel[9] + camrel[10] * camrel[10];
-    if (c0l2 < 0.25f || c0l2 > 4.0f || c2l2 < 0.25f || c2l2 > 4.0f) return 0;
-    float col_len = gf_sqrt(c2l2);
-
-    float spd_t = gf_clamp((rec->ema_spd - 0.02f) / 0.35f, 0.0f, 1.0f);
-    float conf_t = gf_clamp((float)(rec->conf - 3) / 6.0f, 0.0f, 1.0f);
-    float w = spd_t * conf_t * gf_clamp(g_tsway_amp, 0.0f, 2.5f);
-    if (w < 0.02f) return 0;
-
-    float t = get_time_sec() * g_tsway_speed;
-    float ph = (org[0] * g_cam.f[0] + org[1] * g_cam.f[1]) * 0.11f;
-    float roll = gf_clamp((0.015f * gf_sin(t * 2.15f + ph) + 0.008f * gf_sin(t * 4.45f + ph * 1.7f)) * w, -0.061f, 0.061f);
-    float bob_z = ((0.016f * gf_sin(t * 5.40f + ph * 1.3f) + 0.008f * gf_sin(t * 11.30f + ph * 2.1f)) * w) / col_len;
-
-    float c = gf_cos(roll), sn = gf_sin(roll);
-    float S[16];
-    memset(S, 0, sizeof(S));
-    if (!g_tsway_axis) {
-        S[0] = c;   S[2] = -sn;
-        S[5] = 1.0f;
-        S[8] = sn;  S[10] = c;
-    } else {
-        S[0] = 1.0f;
-        S[5] = c;   S[6] = -sn;
-        S[9] = sn;  S[10] = c;
+    int best_g = -1;
+    float best_gd2 = 144.0f; /* 12m radius XY */
+    for (int k = 0; k < g_tgrp_cnt; k++) {
+        struct TGrpRec *g = &g_tgrp[k];
+        float ex = org[0] - g->P[0];
+        float ey = org[1] - g->P[1];
+        float ez = org[2] - g->P[2];
+        float gd2 = ex * ex + ey * ey;
+        if (gd2 >= best_gd2 || gf_abs(ez) > 6.0f) continue;
+        float dvx = rec->ema_vel[0] - g->ema_vel[0];
+        float dvy = rec->ema_vel[1] - g->ema_vel[1];
+        float dvz = rec->ema_vel[2] - g->ema_vel[2];
+        float tol = 0.08f + 0.45f * g->ema_spd;
+        if (dvx * dvx + dvy * dvy + dvz * dvz <= tol * tol) {
+            best_gd2 = gd2;
+            best_g = k;
+        }
     }
-    S[14] = bob_z;
+    if (best_g < 0) return 0;
+
+    struct TGrpRec *g = &g_tgrp[best_g];
+    if (gf_abs(g->roll) < 1e-5f && gf_abs(g->bob_z) < 1e-5f) return 0;
+
+    float c0[3] = { camrel[0], camrel[1], camrel[2] };
+    float c1[3] = { camrel[4], camrel[5], camrel[6] };
+    float c2[3] = { camrel[8], camrel[9], camrel[10] };
+    float inv[9];
+    if (!ts_inv3(c0, c1, c2, inv)) return 0;
+
+    float ux = g->d_hat[0], uy = g->d_hat[1];
+    float cs = gf_cos(g->roll), sn = gf_sin(g->roll), kc = 1.0f - cs;
+    float R[9] = {
+        cs + kc * ux * ux,  kc * ux * uy,       sn * uy,
+        kc * ux * uy,       cs + kc * uy * uy, -sn * ux,
+       -sn * uy,            sn * ux,            cs
+    };
+
+    float ra[3][3];
+    for (int col = 0; col < 3; col++) {
+        const float *u = (col == 0) ? c0 : ((col == 1) ? c1 : c2);
+        ra[col][0] = R[0] * u[0] + R[1] * u[1] + R[2] * u[2];
+        ra[col][1] = R[3] * u[0] + R[4] * u[1] + R[5] * u[2];
+        ra[col][2] = R[6] * u[0] + R[7] * u[1] + R[8] * u[2];
+    }
+
+    float S[16];
+    for (int col = 0; col < 3; col++) {
+        for (int row = 0; row < 3; row++) {
+            S[col * 4 + row] = inv[row * 3 + 0] * ra[col][0]
+                             + inv[row * 3 + 1] * ra[col][1]
+                             + inv[row * 3 + 2] * ra[col][2];
+        }
+        S[col * 4 + 3] = 0.0f;
+    }
+
+    float dv[3] = { org[0] - g->P[0], org[1] - g->P[1], org[2] - g->P[2] };
+    float tv[3] = {
+        (R[0] * dv[0] + R[1] * dv[1] + R[2] * dv[2]) - dv[0],
+        (R[3] * dv[0] + R[4] * dv[1] + R[5] * dv[2]) - dv[1],
+        (R[6] * dv[0] + R[7] * dv[1] + R[8] * dv[2]) - dv[2] + g->bob_z
+    };
+    S[12] = inv[0] * tv[0] + inv[1] * tv[1] + inv[2] * tv[2];
+    S[13] = inv[3] * tv[0] + inv[4] * tv[1] + inv[5] * tv[2];
+    S[14] = inv[6] * tv[0] + inv[7] * tv[1] + inv[8] * tv[2];
     S[15] = 1.0f;
 
     float smvp[16];
@@ -2934,15 +3159,15 @@ static int tsway_apply_before_draw(GLenum mode, GLsizei count, const void *indic
     memcpy(g_ts_saved_mvp, pr->last_mvp, sizeof(g_ts_saved_mvp));
     C_ORIG(UniformMatrix4fv, pr->loc_mvp, 1, GL_FALSE, smvp);
 
-    if (g_ts_logs < 20 && (g_frame_id - g_ts_last_log_f) >= 15) {
-        g_ts_logs++;
-        g_ts_last_log_f = g_frame_id;
-        char tmsg[220];
-        snprintf(tmsg, sizeof(tmsg),
-                 "tsway-hit p=%u r=%d cnt=%d vbo=%u d=%.1f rel=%.3f conf=%d cam=(%.2f,%.2f,%.2f) roll=%.2fdeg",
-                 pr->prog, pr->role, (int)count, vbo, dist, rel_spd, rec->conf,
-                 g_ts_cam_d[0], g_ts_cam_d[1], g_ts_cam_d[2], roll * 57.2958f);
-        glog(tmsg);
+    if ((count < g_tsway_min_cnt || pr->role != ROLE_WORLD) &&
+        g_ts_child_logs < 16 && (g_frame_id - g_ts_last_child_f) >= 20) {
+        g_ts_child_logs++;
+        g_ts_last_child_f = g_frame_id;
+        char cmsg[220];
+        snprintf(cmsg, sizeof(cmsg),
+                 "tsway-child p=%u r=%d cnt=%d vbo=%u d_grp=%.1f rel=%.3f roll=%.2fdeg",
+                 pr->prog, pr->role, (int)count, vbo, gf_sqrt(best_gd2), rel_spd, g->roll * 57.2958f);
+        glog(cmsg);
     }
     return 1;
 }
@@ -2956,13 +3181,15 @@ static void tsway_restore_after_draw(void) {
 
 static void hook_DrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) {
     record_draw(1, mode, count, type, 0, indices);
-    int swayed = tsway_apply_before_draw(mode, count, indices);
+    int swayed = tsway_apply_before_draw(mode, count, (unsigned long)indices);
     C_ORIG(DrawElements, mode, count, type, indices);
     if (swayed) tsway_restore_after_draw();
 }
 static void hook_DrawArrays(GLenum mode, GLint first, GLsizei count) {
     record_draw(0, mode, count, 0, first, NULL);
+    int swayed = tsway_apply_before_draw(mode, count, (unsigned long)first);
     C_ORIG(DrawArrays, mode, first, count);
+    if (swayed) tsway_restore_after_draw();
 }
 
 struct ModInfo { uintptr_t base, lo, hi; const Elf32_Dyn *dyn; int found; };
