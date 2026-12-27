@@ -570,7 +570,7 @@ static void load_cfg(void) {
     build_light_mat();
     char msg[240];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.8-st8 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.8-st9 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sun_dir[0], g_sun_dir[1], g_sun_dir[2]);
     glog(msg);
@@ -2001,41 +2001,123 @@ static void hook_UniformMatrix4fv(GLint loc, GLsizei count, GLboolean trans, con
     }
 }
 
-struct SunCand {
+struct SunVote {
+    float dir[3];
+    int weight;
+    int is_world;
     GLuint prog;
     int role;
-    int is_skinned;
-    int bad;
-    int bad_logged;
-    uint32_t last_frame;
-    uint32_t ref_frame;
-    int hits;
-    float cur[3];
-    float frame_ref[3];
 };
-static struct SunCand g_sun_cands[16];
-static int g_sun_cand_cnt = 0;
-static GLuint g_sun_src_prog = 0;
+static struct SunVote g_vote_b[8];
+static int g_vote_cnt = 0;
+static int g_vote_has = 0;
+static uint32_t g_vote_frame = 0;
 static float g_sun_jump_v[3];
 static int g_sun_jump_cnt = 0;
 static uint32_t g_sun_jump_last_frame = 0;
+static int g_sun_pick_logs = 0;
+static int g_sun_skip_logs = 0;
+
+static void apply_sun_vote(const float v[3], GLuint prog, int role, int weight, int force_now) {
+    if (!g_live_sun_valid || force_now) {
+        g_live_sun[0] = v[0]; g_live_sun[1] = v[1]; g_live_sun[2] = v[2];
+        g_live_sun_valid = 1;
+        g_sun_jump_cnt = 0;
+        if (g_sun_pick_logs < 12) {
+            g_sun_pick_logs++;
+            char pmsg[180];
+            snprintf(pmsg, sizeof(pmsg),
+                     "sun-pick p=%u r=%d w=%d v=(%.3f,%.3f,%.3f)",
+                     prog, role, weight, v[0], v[1], v[2]);
+            glog(pmsg);
+        }
+        return;
+    }
+
+    if (gf_dot3(g_live_sun, v) < 0.90f) {
+        if (g_sun_jump_cnt == 0 || gf_dot3(g_sun_jump_v, v) < 0.96f) {
+            g_sun_jump_v[0] = v[0]; g_sun_jump_v[1] = v[1]; g_sun_jump_v[2] = v[2];
+            g_sun_jump_cnt = 1;
+            g_sun_jump_last_frame = g_frame_id;
+        } else if (g_sun_jump_last_frame != g_frame_id) {
+            g_sun_jump_last_frame = g_frame_id;
+            g_sun_jump_cnt++;
+            if (g_sun_jump_cnt >= 2) {
+                g_live_sun[0] = v[0]; g_live_sun[1] = v[1]; g_live_sun[2] = v[2];
+                g_sun_jump_cnt = 0;
+                if (g_sun_pick_logs < 12) {
+                    g_sun_pick_logs++;
+                    char pmsg[180];
+                    snprintf(pmsg, sizeof(pmsg),
+                             "sun-pick(jump) p=%u r=%d w=%d v=(%.3f,%.3f,%.3f)",
+                             prog, role, weight, v[0], v[1], v[2]);
+                    glog(pmsg);
+                }
+            }
+        }
+    } else {
+        float prev_dot = gf_dot3(g_live_sun, v);
+        g_live_sun[0] = v[0]; g_live_sun[1] = v[1]; g_live_sun[2] = v[2];
+        g_sun_jump_cnt = 0;
+        if (prev_dot < 0.9990f && g_sun_pick_logs < 12) {
+            g_sun_pick_logs++;
+            char pmsg[180];
+            snprintf(pmsg, sizeof(pmsg),
+                     "sun-pick p=%u r=%d w=%d v=(%.3f,%.3f,%.3f)",
+                     prog, role, weight, v[0], v[1], v[2]);
+            glog(pmsg);
+        }
+    }
+}
+
+static void finalize_sun_vote(void) {
+    if (g_vote_cnt <= 0) return;
+    int best_i = 0;
+    int best_score = -1;
+    for (int i = 0; i < g_vote_cnt; i++) {
+        int score = g_vote_b[i].weight;
+        if (g_vote_b[i].is_world && score >= 4) score += 1000;
+        if (score > best_score) {
+            best_score = score;
+            best_i = i;
+        }
+    }
+    struct SunVote *w = &g_vote_b[best_i];
+    apply_sun_vote(w->dir, w->prog, w->role, w->weight, 0);
+}
 
 static void capture_main_light(GLuint prog, float x, float y, float z) {
     if (!g_cfg_enabled || g_in_sh_pass) return;
     float l2 = x * x + y * y + z * z;
     if (l2 < 1e-4f) return;
     struct ProgRec *pr = prog_slot(prog);
-    if (pr && (pr->role == ROLE_IGNORE || pr->role == ROLE_SKY)) return;
+    int role = pr ? (int)pr->role : -1;
+    int is_sk = pr ? pr->is_skinned : 0;
+    if (role == ROLE_IGNORE || role == ROLE_SKY || is_sk) return;
+
     GLint vp[4] = {0, 0, 0, 0};
     glGetIntegerv(GL_VIEWPORT, vp);
-    if (vp[2] < 400 || vp[3] < 240) return;
-    if (g_max_vp_w >= 400 && vp[2] * 4 < g_max_vp_w * 3) return;
-    int sc_on = glIsEnabled(GL_SCISSOR_TEST) ? 1 : 0;
-    if (sc_on) {
+    if (vp[2] < 400 || vp[3] < 240 || (g_max_vp_w >= 400 && vp[2] * 4 < g_max_vp_w * 3)) {
+        if (role == ROLE_WORLD && g_sun_skip_logs < 5) {
+            g_sun_skip_logs++;
+            char smsg[160];
+            snprintf(smsg, sizeof(smsg), "sun-skip(vp) p=%u vp=%dx%d maxw=%d", prog, vp[2], vp[3], g_max_vp_w);
+            glog(smsg);
+        }
+        return;
+    }
+    if (glIsEnabled(GL_SCISSOR_TEST)) {
         GLint sc[4] = {0, 0, 0, 0};
         glGetIntegerv(GL_SCISSOR_BOX, sc);
-        if (sc[2] < 400 || sc[3] < 240) return;
-        if (g_max_vp_w >= 400 && sc[2] * 4 < g_max_vp_w * 3) return;
+        if (sc[2] < 400 || sc[3] < 240 || (g_max_vp_w >= 400 && sc[2] * 4 < g_max_vp_w * 3)) {
+            if (role == ROLE_WORLD && g_sun_skip_logs < 5) {
+                g_sun_skip_logs++;
+                char smsg[160];
+                snprintf(smsg, sizeof(smsg), "sun-skip(sc) p=%u sc=%dx%d maxw=%d", prog, sc[2], sc[3], g_max_vp_w);
+                glog(smsg);
+            }
+            return;
+        }
     }
 
     float invl = 1.0f / gf_sqrt(l2);
@@ -2052,96 +2134,40 @@ static void capture_main_light(GLuint prog, float x, float y, float z) {
         glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
         char msg[220];
         snprintf(msg, sizeof(msg),
-                 "game mainLightDir p=%u r=%d vp=%dx%d sc=%d fbo=%d (%.3f,%.3f,%.3f)",
-                 prog, pr ? (int)pr->role : -1, vp[2], vp[3], sc_on, (int)fbo, x, y, z);
+                 "game mainLightDir p=%u r=%d vp=%dx%d fbo=%d (%.3f,%.3f,%.3f)",
+                 prog, role, vp[2], vp[3], (int)fbo, x, y, z);
         glog(msg);
     }
 
-    struct SunCand *sc = NULL;
-    for (int i = 0; i < g_sun_cand_cnt; i++) {
-        if (g_sun_cands[i].prog == prog) { sc = &g_sun_cands[i]; break; }
-    }
-    if (!sc) {
-        if (g_sun_cand_cnt >= 16) return;
-        sc = &g_sun_cands[g_sun_cand_cnt++];
-        sc->prog = prog;
-        sc->bad = 0;
-        sc->bad_logged = 0;
-        sc->hits = 0;
-        sc->ref_frame = 0;
-    }
-    sc->role = pr ? (int)pr->role : -1;
-    sc->is_skinned = pr ? pr->is_skinned : 0;
-    if (sc->is_skinned) sc->bad = 1;
-
-    if (sc->ref_frame != g_frame_id) {
-        sc->ref_frame = g_frame_id;
-        sc->frame_ref[0] = n[0]; sc->frame_ref[1] = n[1]; sc->frame_ref[2] = n[2];
-    } else if (!sc->bad && gf_dot3(sc->frame_ref, n) < 0.995f) {
-        sc->bad = 1;
-        if (!sc->bad_logged) {
-            sc->bad_logged = 1;
-            char rmsg[180];
-            snprintf(rmsg, sizeof(rmsg),
-                     "sun-reject p=%u r=%d sk=%d (local-space) ref=(%.2f,%.2f,%.2f) now=(%.2f,%.2f,%.2f)",
-                     prog, sc->role, sc->is_skinned,
-                     sc->frame_ref[0], sc->frame_ref[1], sc->frame_ref[2], n[0], n[1], n[2]);
-            glog(rmsg);
-        }
-    }
-    sc->cur[0] = n[0]; sc->cur[1] = n[1]; sc->cur[2] = n[2];
-    sc->last_frame = g_frame_id;
-    if (sc->hits < 1000000) sc->hits++;
-
-    int best_i = -1, best_score = -1, cur_i = -1;
-    for (int i = 0; i < g_sun_cand_cnt; i++) {
-        struct SunCand *c = &g_sun_cands[i];
-        int stale = (g_frame_id > c->last_frame && (g_frame_id - c->last_frame) > 4);
-        if (c->bad || stale) continue;
-        if (c->prog == g_sun_src_prog) cur_i = i;
-        int is_w = (c->role == ROLE_WORLD && !c->is_skinned) ? 1 : 0;
-        int score = is_w * 1000000 + (c->cur[2] > 0.05f ? 100000 : 0) + (c->hits > 50000 ? 50000 : c->hits);
-        if (score > best_score) { best_score = score; best_i = i; }
-    }
-    if (best_i < 0) return;
-
-    if (cur_i >= 0 && best_i != cur_i) {
-        struct SunCand *cur_c = &g_sun_cands[cur_i];
-        struct SunCand *bst_c = &g_sun_cands[best_i];
-        int cur_w = (cur_c->role == ROLE_WORLD && !cur_c->is_skinned) ? 1 : 0;
-        int bst_w = (bst_c->role == ROLE_WORLD && !bst_c->is_skinned) ? 1 : 0;
-        if (!(bst_w > cur_w) && !(bst_c->hits > cur_c->hits * 2 + 40)) {
-            best_i = cur_i;
-        }
+    if (!g_vote_has || g_vote_frame != g_frame_id) {
+        if (g_vote_has) finalize_sun_vote();
+        g_vote_has = 1;
+        g_vote_frame = g_frame_id;
+        g_vote_cnt = 0;
     }
 
-    struct SunCand *pick = &g_sun_cands[best_i];
-    int from_bad = (g_sun_src_prog != 0 && cur_i < 0);
-    if (pick->prog != g_sun_src_prog) {
-        g_sun_src_prog = pick->prog;
-        char pmsg[160];
-        snprintf(pmsg, sizeof(pmsg), "sun-pick p=%u r=%d hits=%d v=(%.3f,%.3f,%.3f)",
-                 pick->prog, pick->role, pick->hits, pick->cur[0], pick->cur[1], pick->cur[2]);
-        glog(pmsg);
-    }
-
-    if (g_live_sun_valid && !from_bad && gf_dot3(g_live_sun, pick->cur) < 0.90f) {
-        if (g_sun_jump_cnt == 0 || gf_dot3(g_sun_jump_v, pick->cur) < 0.96f) {
-            g_sun_jump_v[0] = pick->cur[0]; g_sun_jump_v[1] = pick->cur[1]; g_sun_jump_v[2] = pick->cur[2];
-            g_sun_jump_cnt = 1;
-            g_sun_jump_last_frame = g_frame_id;
-        } else if (g_sun_jump_last_frame != g_frame_id) {
-            g_sun_jump_last_frame = g_frame_id;
-            g_sun_jump_cnt++;
-            if (g_sun_jump_cnt >= 3) {
-                g_live_sun[0] = pick->cur[0]; g_live_sun[1] = pick->cur[1]; g_live_sun[2] = pick->cur[2];
-                g_sun_jump_cnt = 0;
+    int is_world = (role == ROLE_WORLD) ? 1 : 0;
+    int wt = is_world ? 4 : 1;
+    for (int i = 0; i < g_vote_cnt; i++) {
+        if (gf_dot3(g_vote_b[i].dir, n) > 0.996f) {
+            g_vote_b[i].weight += wt;
+            if (is_world && !g_vote_b[i].is_world) {
+                g_vote_b[i].is_world = 1;
+                g_vote_b[i].prog = prog;
+                g_vote_b[i].role = role;
             }
+            if (!g_live_sun_valid && is_world) apply_sun_vote(n, prog, role, g_vote_b[i].weight, 1);
+            return;
         }
-    } else {
-        g_live_sun[0] = pick->cur[0]; g_live_sun[1] = pick->cur[1]; g_live_sun[2] = pick->cur[2];
-        g_live_sun_valid = 1;
-        g_sun_jump_cnt = 0;
+    }
+    if (g_vote_cnt < 8) {
+        struct SunVote *b = &g_vote_b[g_vote_cnt++];
+        b->dir[0] = n[0]; b->dir[1] = n[1]; b->dir[2] = n[2];
+        b->weight = wt;
+        b->is_world = is_world;
+        b->prog = prog;
+        b->role = role;
+        if (!g_live_sun_valid && is_world) apply_sun_vote(n, prog, role, wt, 1);
     }
 }
 
