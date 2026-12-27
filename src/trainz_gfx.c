@@ -134,12 +134,12 @@ static int g_sh_cast_skin = 1;
 static int g_sh_cast_alpha = 1;
 static float g_sh_poly_f = 2.0f;
 static float g_sh_poly_u = 4.0f;
-static float g_sh_bias_scale = 1.25f;
+static float g_sh_bias_scale = 1.45f;
 static int g_sh_size = 2048;
 static float g_sh_range = 65.0f;
 static float g_sh_depth = 260.0f;
 static float g_sh_str = 0.72f;
-static float g_sh_bias = 0.0004f;
+static float g_sh_bias = 0.0005f;
 static int g_sh_far_on = 1;
 static int g_sh_far_size = 2048;
 static float g_sh_far_range = 1200.0f;
@@ -434,8 +434,11 @@ static void build_light_mat_ex(float out[16], float range, float depth) {
     float s[3] = { g_sun_dir[0], g_sun_dir[1], g_sun_dir[2] };
     if (gf_norm3(s) < 1e-4f) { s[0] = 0.42f; s[1] = 0.58f; s[2] = 0.70f; gf_norm3(s); }
     g_sun_dir[0] = s[0]; g_sun_dir[1] = s[1]; g_sun_dir[2] = s[2];
-    float up[3] = { 0.0f, 0.0f, 1.0f };
-    if (gf_abs(s[2]) > 0.95f) { up[1] = 1.0f; up[2] = 0.0f; }
+    static int s_up_alt = 0;
+    float az = gf_abs(s[2]);
+    if (!s_up_alt && az > 0.992f) s_up_alt = 1;
+    else if (s_up_alt && az < 0.975f) s_up_alt = 0;
+    float up[3] = { 0.0f, s_up_alt ? 1.0f : 0.0f, s_up_alt ? 0.0f : 1.0f };
     float lx[3], ly[3], lz[3];
     gf_cross3(lx, up, s); gf_norm3(lx);
     gf_cross3(ly, s, lx); gf_norm3(ly);
@@ -561,7 +564,7 @@ static void load_cfg(void) {
     build_light_mat();
     char msg[240];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.8-st5 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.8-st6 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sun_dir[0], g_sun_dir[1], g_sun_dir[2]);
     glog(msg);
@@ -856,42 +859,44 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "  GFX_HP float det = dpx.x * dpy.y - dpx.y * dpy.x;\n"
         "  if (abs(det) > 1e-10) {\n"
         "    GFX_HP float inv = 1.0 / det;\n"
-        "    dzN = clamp(vec2(dpy.y * dpx.z - dpx.y * dpy.z, -dpx.x * dpx.z + dpx.x * dpy.z) * inv, vec2(-4.0), vec2(4.0));\n"
+        "    dzN = clamp(vec2(dpy.y * dpx.z - dpx.y * dpy.z, -dpy.x * dpx.z + dpx.x * dpy.z) * inv, vec2(-6.0), vec2(6.0));\n"
         "  }\n"
         "  GFX_HP vec3 dpxF = dFdx(spF);\n"
         "  GFX_HP vec3 dpyF = dFdy(spF);\n"
         "  GFX_HP float detF = dpxF.x * dpyF.y - dpxF.y * dpyF.x;\n"
         "  if (abs(detF) > 1e-10) {\n"
         "    GFX_HP float invF = 1.0 / detF;\n"
-        "    dzF = clamp(vec2(dpyF.y * dpxF.z - dpxF.y * dpyF.z, -dpxF.x * dpxF.z + dpxF.x * dpyF.z) * invF, vec2(-4.0), vec2(4.0));\n"
+        "    dzF = clamp(vec2(dpyF.y * dpxF.z - dpxF.y * dpyF.z, -dpyF.x * dpxF.z + dpxF.x * dpyF.z) * invF, vec2(-6.0), vec2(6.0));\n"
         "  }\n"
         "#endif\n"
         "  if (uGfxShadowOn < 0.5) return 1.0;\n"
         "  GFX_HP float litF = 1.0;\n"
         "  GFX_HP float wF = 0.0;\n"
         "  if (uGfxShadowFarOn > 0.5 && spF.x > 0.004 && spF.x < 0.996 && spF.y > 0.004 && spF.y < 0.996 && spF.z > 0.001 && spF.z < 0.999) {\n"
-        "    GFX_HP float sBF = clamp((abs(dzF.x) + abs(dzF.y)) * uGfxTexelFar * 1.20, 0.0, 0.0075);\n"
+        "    GFX_HP float sBF = clamp((abs(dzF.x) + abs(dzF.y)) * uGfxTexelFar * 1.55, 0.0, 0.0120);\n"
+        "    GFX_HP vec2 dzFt = clamp(dzF, vec2(-2.5), vec2(2.5));\n"
         "    GFX_HP float rDF = spF.z - (uGfxBiasFar + sBF);\n"
         "    GFX_HP float oF = uGfxTexelFar * 0.55;\n"
         "    litF = gfxTapS(uGfxShadowMapFar, spF.xy, rDF) * 0.52\n"
-        "      + (gfxTapS(uGfxShadowMapFar, spF.xy + vec2(oF, oF), rDF + clamp(dot(vec2(oF, oF), dzF), -0.0045, 0.0045))\n"
-        "       + gfxTapS(uGfxShadowMapFar, spF.xy + vec2(-oF, oF), rDF + clamp(dot(vec2(-oF, oF), dzF), -0.0045, 0.0045))\n"
-        "       + gfxTapS(uGfxShadowMapFar, spF.xy + vec2(oF, -oF), rDF + clamp(dot(vec2(oF, -oF), dzF), -0.0045, 0.0045))\n"
-        "       + gfxTapS(uGfxShadowMapFar, spF.xy + vec2(-oF, -oF), rDF + clamp(dot(vec2(-oF, -oF), dzF), -0.0045, 0.0045))) * 0.12;\n"
+        "      + (gfxTapS(uGfxShadowMapFar, spF.xy + vec2(oF, oF), rDF + clamp(dot(vec2(oF, oF), dzFt), -0.0022, 0.0022))\n"
+        "       + gfxTapS(uGfxShadowMapFar, spF.xy + vec2(-oF, oF), rDF + clamp(dot(vec2(-oF, oF), dzFt), -0.0022, 0.0022))\n"
+        "       + gfxTapS(uGfxShadowMapFar, spF.xy + vec2(oF, -oF), rDF + clamp(dot(vec2(oF, -oF), dzFt), -0.0022, 0.0022))\n"
+        "       + gfxTapS(uGfxShadowMapFar, spF.xy + vec2(-oF, -oF), rDF + clamp(dot(vec2(-oF, -oF), dzFt), -0.0022, 0.0022))) * 0.12;\n"
         "    GFX_HP float exF = min(spF.x, 1.0 - spF.x);\n"
         "    GFX_HP float eyF = min(spF.y, 1.0 - spF.y);\n"
         "    wF = smoothstep(0.0, 0.10, min(exF, eyF));\n"
         "  }\n"
         "  GFX_HP float farOut = mix(1.0, litF, wF);\n"
         "  if (sp.x <= 0.004 || sp.x >= 0.996 || sp.y <= 0.004 || sp.y >= 0.996 || sp.z <= 0.001 || sp.z >= 0.999) return farOut;\n"
-        "  GFX_HP float sBN = clamp((abs(dzN.x) + abs(dzN.y)) * uGfxTexel * 1.10, 0.0, 0.0040);\n"
+        "  GFX_HP float sBN = clamp((abs(dzN.x) + abs(dzN.y)) * uGfxTexel * 1.50, 0.0, 0.0065);\n"
+        "  GFX_HP vec2 dzNt = clamp(dzN, vec2(-2.2), vec2(2.2));\n"
         "  GFX_HP float rDN = sp.z - (uGfxBias + sBN);\n"
         "  GFX_HP float oN = uGfxTexel * 0.38;\n"
         "  GFX_HP float litN = gfxTapS(uGfxShadowMap, sp.xy, rDN) * 0.60\n"
-        "    + (gfxTapS(uGfxShadowMap, sp.xy + vec2(oN, oN), rDN + clamp(dot(vec2(oN, oN), dzN), -0.0025, 0.0025))\n"
-        "     + gfxTapS(uGfxShadowMap, sp.xy + vec2(-oN, oN), rDN + clamp(dot(vec2(-oN, oN), dzN), -0.0025, 0.0025))\n"
-        "     + gfxTapS(uGfxShadowMap, sp.xy + vec2(oN, -oN), rDN + clamp(dot(vec2(oN, -oN), dzN), -0.0025, 0.0025))\n"
-        "     + gfxTapS(uGfxShadowMap, sp.xy + vec2(-oN, -oN), rDN + clamp(dot(vec2(-oN, -oN), dzN), -0.0025, 0.0025))) * 0.10;\n"
+        "    + (gfxTapS(uGfxShadowMap, sp.xy + vec2(oN, oN), rDN + clamp(dot(vec2(oN, oN), dzNt), -0.0010, 0.0010))\n"
+        "     + gfxTapS(uGfxShadowMap, sp.xy + vec2(-oN, oN), rDN + clamp(dot(vec2(-oN, oN), dzNt), -0.0010, 0.0010))\n"
+        "     + gfxTapS(uGfxShadowMap, sp.xy + vec2(oN, -oN), rDN + clamp(dot(vec2(oN, -oN), dzNt), -0.0010, 0.0010))\n"
+        "     + gfxTapS(uGfxShadowMap, sp.xy + vec2(-oN, -oN), rDN + clamp(dot(vec2(-oN, -oN), dzNt), -0.0010, 0.0010))) * 0.10;\n"
         "  GFX_HP float ex = min(sp.x, 1.0 - sp.x);\n"
         "  GFX_HP float ey = min(sp.y, 1.0 - sp.y);\n"
         "  GFX_HP float wN = smoothstep(0.0, 0.14, min(ex, ey));\n"
@@ -1250,10 +1255,15 @@ static int update_dp(GLsizei count, GLint first, const void *indices,
                     g_sh_dp[2] = 0.5f * (g_dp_cand[0][2] + dz);
                 }
             } else {
-                g_sh_dp[0] = med3(g_dp_cand[0][0], g_dp_cand[1][0], g_dp_cand[2][0]);
-                g_sh_dp[1] = med3(g_dp_cand[0][1], g_dp_cand[1][1], g_dp_cand[2][1]);
-                g_sh_dp[2] = med3(g_dp_cand[0][2], g_dp_cand[1][2], g_dp_cand[2][2]);
-                g_dp_locked = 1;
+                if (gf_abs(g_dp_cand[0][0] - dx) < 2.0f && gf_abs(g_dp_cand[0][1] - dy) < 2.0f && gf_abs(g_dp_cand[0][2] - dz) < 2.0f &&
+                    gf_abs(g_dp_cand[1][0] - dx) < 2.0f && gf_abs(g_dp_cand[1][1] - dy) < 2.0f && gf_abs(g_dp_cand[1][2] - dz) < 2.0f) {
+                    g_sh_dp[0] = med3(g_dp_cand[0][0], g_dp_cand[1][0], g_dp_cand[2][0]);
+                    g_sh_dp[1] = med3(g_dp_cand[0][1], g_dp_cand[1][1], g_dp_cand[2][1]);
+                    g_sh_dp[2] = med3(g_dp_cand[0][2], g_dp_cand[1][2], g_dp_cand[2][2]);
+                    g_dp_locked = 1;
+                } else {
+                    g_dp_cand_cnt = 0;
+                }
             }
             return 1;
         }
@@ -1305,8 +1315,8 @@ static void apply_live_sun(void) {
             if (s[2] > 0.02f) {
                 float use_s[3] = { s[0], s[1], s[2] };
                 if (use_s[2] < 0.06f) { use_s[2] = 0.06f; gf_norm3(use_s); }
-                if (gf_dot3(use_s, g_sun_dir) < 0.999999f ||
-                    gf_abs(use_s[0] - g_sun_dir[0]) + gf_abs(use_s[1] - g_sun_dir[1]) + gf_abs(use_s[2] - g_sun_dir[2]) > 0.0005f) {
+                if (gf_dot3(use_s, g_sun_dir) < 0.99985f ||
+                    gf_abs(use_s[0] - g_sun_dir[0]) + gf_abs(use_s[1] - g_sun_dir[1]) + gf_abs(use_s[2] - g_sun_dir[2]) > 0.003f) {
                     g_sun_dir[0] = use_s[0];
                     g_sun_dir[1] = use_s[1];
                     g_sun_dir[2] = use_s[2];
@@ -1976,6 +1986,25 @@ static void hook_UniformMatrix4fv(GLint loc, GLsizei count, GLboolean trans, con
     }
 }
 
+struct SunCand {
+    GLuint prog;
+    int role;
+    int is_skinned;
+    int bad;
+    int bad_logged;
+    uint32_t last_frame;
+    uint32_t ref_frame;
+    int hits;
+    float cur[3];
+    float frame_ref[3];
+};
+static struct SunCand g_sun_cands[16];
+static int g_sun_cand_cnt = 0;
+static GLuint g_sun_src_prog = 0;
+static float g_sun_jump_v[3];
+static int g_sun_jump_cnt = 0;
+static uint32_t g_sun_jump_last_frame = 0;
+
 static void capture_main_light(GLuint prog, float x, float y, float z) {
     if (!g_cfg_enabled || g_in_sh_pass) return;
     float l2 = x * x + y * y + z * z;
@@ -1993,8 +2022,10 @@ static void capture_main_light(GLuint prog, float x, float y, float z) {
         if (sc[2] < 400 || sc[3] < 240) return;
         if (g_max_vp_w >= 400 && sc[2] * 4 < g_max_vp_w * 3) return;
     }
-    g_live_sun[0] = x; g_live_sun[1] = y; g_live_sun[2] = z;
-    g_live_sun_valid = 1;
+
+    float invl = 1.0f / gf_sqrt(l2);
+    float n[3] = { x * invl, y * invl, z * invl };
+
     int seen = 0;
     for (int i = 0; i < g_light_seen_cnt; i++) {
         if (g_light_seen_prog[i] == prog) { seen = 1; break; }
@@ -2009,6 +2040,93 @@ static void capture_main_light(GLuint prog, float x, float y, float z) {
                  "game mainLightDir p=%u r=%d vp=%dx%d sc=%d fbo=%d (%.3f,%.3f,%.3f)",
                  prog, pr ? (int)pr->role : -1, vp[2], vp[3], sc_on, (int)fbo, x, y, z);
         glog(msg);
+    }
+
+    struct SunCand *sc = NULL;
+    for (int i = 0; i < g_sun_cand_cnt; i++) {
+        if (g_sun_cands[i].prog == prog) { sc = &g_sun_cands[i]; break; }
+    }
+    if (!sc) {
+        if (g_sun_cand_cnt >= 16) return;
+        sc = &g_sun_cands[g_sun_cand_cnt++];
+        sc->prog = prog;
+        sc->bad = 0;
+        sc->bad_logged = 0;
+        sc->hits = 0;
+        sc->ref_frame = 0;
+    }
+    sc->role = pr ? (int)pr->role : -1;
+    sc->is_skinned = pr ? pr->is_skinned : 0;
+    if (sc->is_skinned) sc->bad = 1;
+
+    if (sc->ref_frame != g_frame_id) {
+        sc->ref_frame = g_frame_id;
+        sc->frame_ref[0] = n[0]; sc->frame_ref[1] = n[1]; sc->frame_ref[2] = n[2];
+    } else if (!sc->bad && gf_dot3(sc->frame_ref, n) < 0.995f) {
+        sc->bad = 1;
+        if (!sc->bad_logged) {
+            sc->bad_logged = 1;
+            char rmsg[180];
+            snprintf(rmsg, sizeof(rmsg),
+                     "sun-reject p=%u r=%d sk=%d (local-space) ref=(%.2f,%.2f,%.2f) now=(%.2f,%.2f,%.2f)",
+                     prog, sc->role, sc->is_skinned,
+                     sc->frame_ref[0], sc->frame_ref[1], sc->frame_ref[2], n[0], n[1], n[2]);
+            glog(rmsg);
+        }
+    }
+    sc->cur[0] = n[0]; sc->cur[1] = n[1]; sc->cur[2] = n[2];
+    sc->last_frame = g_frame_id;
+    if (sc->hits < 1000000) sc->hits++;
+
+    int best_i = -1, best_score = -1, cur_i = -1;
+    for (int i = 0; i < g_sun_cand_cnt; i++) {
+        struct SunCand *c = &g_sun_cands[i];
+        int stale = (g_frame_id > c->last_frame && (g_frame_id - c->last_frame) > 4);
+        if (c->bad || stale) continue;
+        if (c->prog == g_sun_src_prog) cur_i = i;
+        int is_w = (c->role == ROLE_WORLD && !c->is_skinned) ? 1 : 0;
+        int score = is_w * 1000000 + (c->cur[2] > 0.05f ? 100000 : 0) + (c->hits > 50000 ? 50000 : c->hits);
+        if (score > best_score) { best_score = score; best_i = i; }
+    }
+    if (best_i < 0) return;
+
+    if (cur_i >= 0 && best_i != cur_i) {
+        struct SunCand *cur_c = &g_sun_cands[cur_i];
+        struct SunCand *bst_c = &g_sun_cands[best_i];
+        int cur_w = (cur_c->role == ROLE_WORLD && !cur_c->is_skinned) ? 1 : 0;
+        int bst_w = (bst_c->role == ROLE_WORLD && !bst_c->is_skinned) ? 1 : 0;
+        if (!(bst_w > cur_w) && !(bst_c->hits > cur_c->hits * 2 + 40)) {
+            best_i = cur_i;
+        }
+    }
+
+    struct SunCand *pick = &g_sun_cands[best_i];
+    int from_bad = (g_sun_src_prog != 0 && cur_i < 0);
+    if (pick->prog != g_sun_src_prog) {
+        g_sun_src_prog = pick->prog;
+        char pmsg[160];
+        snprintf(pmsg, sizeof(pmsg), "sun-pick p=%u r=%d hits=%d v=(%.3f,%.3f,%.3f)",
+                 pick->prog, pick->role, pick->hits, pick->cur[0], pick->cur[1], pick->cur[2]);
+        glog(pmsg);
+    }
+
+    if (g_live_sun_valid && !from_bad && gf_dot3(g_live_sun, pick->cur) < 0.90f) {
+        if (g_sun_jump_cnt == 0 || gf_dot3(g_sun_jump_v, pick->cur) < 0.96f) {
+            g_sun_jump_v[0] = pick->cur[0]; g_sun_jump_v[1] = pick->cur[1]; g_sun_jump_v[2] = pick->cur[2];
+            g_sun_jump_cnt = 1;
+            g_sun_jump_last_frame = g_frame_id;
+        } else if (g_sun_jump_last_frame != g_frame_id) {
+            g_sun_jump_last_frame = g_frame_id;
+            g_sun_jump_cnt++;
+            if (g_sun_jump_cnt >= 30) {
+                g_live_sun[0] = pick->cur[0]; g_live_sun[1] = pick->cur[1]; g_live_sun[2] = pick->cur[2];
+                g_sun_jump_cnt = 0;
+            }
+        }
+    } else {
+        g_live_sun[0] = pick->cur[0]; g_live_sun[1] = pick->cur[1]; g_live_sun[2] = pick->cur[2];
+        g_live_sun_valid = 1;
+        g_sun_jump_cnt = 0;
     }
 }
 
