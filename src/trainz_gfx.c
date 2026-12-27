@@ -109,6 +109,7 @@ static int g_sh_skip_blend = 0;
 static int g_sh_dp_on = 1;
 static int g_sh_cull = 0;
 static int g_sh_cast_skin = 1;
+static int g_sh_cast_alpha = 0;
 static float g_sh_poly_f = 3.5f;
 static float g_sh_poly_u = 6.0f;
 static int g_sh_size = 1024;
@@ -435,6 +436,7 @@ static void load_cfg(void) {
             else if (strcmp(k, "shadow_dp") == 0) g_sh_dp_on = atoi(v) != 0;
             else if (strcmp(k, "shadow_cull") == 0) g_sh_cull = atoi(v) != 0;
             else if (strcmp(k, "shadow_cast_skin") == 0) g_sh_cast_skin = atoi(v) != 0;
+            else if (strcmp(k, "shadow_cast_alpha") == 0) g_sh_cast_alpha = atoi(v) != 0;
             else if (strcmp(k, "shadow_poly_f") == 0) g_sh_poly_f = strtof(v, NULL);
             else if (strcmp(k, "shadow_poly_u") == 0) g_sh_poly_u = strtof(v, NULL);
             else if (strcmp(k, "shadow_size") == 0) g_sh_size = atoi(v);
@@ -457,7 +459,7 @@ static void load_cfg(void) {
     build_light_mat();
     char msg[192];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.4 mode=%d sz=%d rng=%.0f dep=%.0f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.5 mode=%d sz=%d rng=%.0f dep=%.0f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_depth, g_sh_str, g_sh_bias,
              g_sun_dir[0], g_sun_dir[1], g_sun_dir[2]);
     glog(msg);
@@ -715,7 +717,27 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "\nvoid main()\n{\n"
         "  gfx_orig_main();\n"
         "  lowp float gfxs = gfxShadow();\n"
-        "  if (uGfxShDbg > 1.5 && uGfxShadowOn > 0.5) {\n"
+        "  if (uGfxShDbg > 3.5 && uGfxShadowOn > 0.5) {\n"
+        "    GFX_HP vec3 sp = vGfxShadowPos;\n"
+        "    if (sp.x > 0.004 && sp.x < 0.996 && sp.y > 0.004 && sp.y < 0.996) {\n"
+        "      GFX_HP float sd = gfxUnpackD(texture2D(uGfxShadowMap, sp.xy).xy);\n"
+        "      GFX_HP float df = sp.z - sd;\n"
+        "      lowp vec3 dc = vec3(0.0, 0.85, 0.0);\n"
+        "      if (sd > 0.995) dc = vec3(0.0, 0.90, 0.95);\n"
+        "      else if (df > 0.015) dc = vec3(0.95, 0.15, 0.15);\n"
+        "      else if (df < -0.015) dc = vec3(0.15, 0.35, 0.95);\n"
+        "      gl_FragColor.rgb = mix(gl_FragColor.rgb, dc, 0.72);\n"
+        "    }\n"
+        "  } else if (uGfxShDbg > 2.5 && uGfxShadowOn > 0.5) {\n"
+        "    GFX_HP vec3 sp = vGfxShadowPos;\n"
+        "    if (sp.x > 0.004 && sp.x < 0.996 && sp.y > 0.004 && sp.y < 0.996) {\n"
+        "      GFX_HP float gx = fract(sp.x * 10.0);\n"
+        "      GFX_HP float gy = fract(sp.y * 10.0);\n"
+        "      lowp float gr = (gx < 0.06 || gy < 0.06) ? 0.25 : 1.0;\n"
+        "      lowp vec3 uvz = vec3(sp.x, sp.y, fract(sp.z * 4.0)) * gr;\n"
+        "      gl_FragColor.rgb = mix(gl_FragColor.rgb, uvz, 0.72);\n"
+        "    }\n"
+        "  } else if (uGfxShDbg > 1.5 && uGfxShadowOn > 0.5) {\n"
         "    GFX_HP vec3 sp = vGfxShadowPos;\n"
         "    if (sp.x > 0.004 && sp.x < 0.996 && sp.y > 0.004 && sp.y < 0.996) {\n"
         "      GFX_HP float sd = gfxUnpackD(texture2D(uGfxShadowMap, sp.xy).xy);\n"
@@ -1028,7 +1050,7 @@ static void run_shadow_pass(void) {
     }
     g_st_played += played;
     if (played > 0) g_sh_ready = 1;
-    if (g_frame_id == 10 || g_frame_id == 60) {
+    if (g_frame_id == 10 || g_frame_id == 60 || g_frame_id == 180 || g_frame_id == 300) {
         unsigned char cpx[4] = {0}, bl[4] = {0}, br[4] = {0}, tl[4] = {0}, tr[4] = {0};
         GLint maxu = 0;
         int e4 = g_sh_size - 4;
@@ -1045,6 +1067,30 @@ static void run_shadow_pass(void) {
                  g_frame_id, cpx[0], cpx[1], bl[0], bl[1], br[0], br[1],
                  tl[0], tl[1], tr[0], tr[1], maxu, (unsigned)gerr);
         glog(pmsg);
+        if ((g_frame_id == 60 || g_frame_id == 180) && g_rec_cnt > 0) {
+            int top[4] = {-1, -1, -1, -1};
+            for (int i = 0; i < g_rec_cnt; i++) {
+                if (!g_rec[i].valid) continue;
+                for (int k = 0; k < 4; k++) {
+                    if (top[k] < 0 || g_rec[i].count > g_rec[top[k]].count) {
+                        for (int m = 3; m > k; m--) top[m] = top[m - 1];
+                        top[k] = i;
+                        break;
+                    }
+                }
+            }
+            for (int k = 0; k < 4 && top[k] >= 0; k++) {
+                const struct DrawRec *d = &g_rec[top[k]];
+                char dmsg[240];
+                snprintf(dmsg, sizeof(dmsg),
+                         "rec#%d f=%u r=%d md=0x%x cnt=%d ix=%d v=%u ps=%d pt=0x%x st=%d nm=%d org=(%.1f,%.1f,%.1f) lt=(%.2f,%.2f,%.2f)",
+                         k, g_frame_id, d->role, (unsigned)d->mode, (int)d->count, d->indexed,
+                         d->vbo, d->pos_size, (unsigned)d->pos_type, d->pos_stride, (int)d->pos_norm,
+                         d->camrel_org[0], d->camrel_org[1], d->camrel_org[2],
+                         d->light_mvp[12], d->light_mvp[13], d->light_mvp[14]);
+                glog(dmsg);
+            }
+        }
         if (g_frame_id == 60 && g_rec_cnt > 0) {
             const struct DrawRec *r0 = &g_rec[0];
             char mmsg[240];
@@ -1258,7 +1304,8 @@ static int is_recv_role(int r) {
     return r == ROLE_WORLD || r == ROLE_ALPHA || r == ROLE_WORLD_SKIN;
 }
 
-static int g_sh_prog_logged = 0;
+static GLuint g_sh_prog_seen[12];
+static int g_sh_prog_cnt = 0;
 static void sync_prog_shadow(struct ProgRec *pr) {
     if (g_sh_ready) {
         GLint cur_at = GL_TEXTURE0;
@@ -1282,21 +1329,26 @@ static void sync_prog_shadow(struct ProgRec *pr) {
         build_to_shadow(pr->last_mvp, pr->last_to_sh, 1);
         C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
     }
-    if (g_sh_ready && !g_sh_prog_logged && pr->loc_sh_map >= 0) {
-        g_sh_prog_logged = 1;
-        GLint mv = -99, b7 = -1, cur_at = GL_TEXTURE0;
-        glGetUniformiv(pr->prog, pr->loc_sh_map, &mv);
-        glGetIntegerv(GL_ACTIVE_TEXTURE, &cur_at);
-        C_ORIG(ActiveTexture, GL_TEXTURE7);
-        glGetIntegerv(GL_TEXTURE_BINDING_2D, &b7);
-        C_ORIG(ActiveTexture, (GLenum)cur_at);
-        char pmsg[260];
-        snprintf(pmsg, sizeof(pmsg),
-                 "sh-prog p=%u r=%d loc(to=%d map=%d on=%d b=%d st=%d db=%d) mv=%d b7=%d sh=%u ist=%d err=0x%x",
-                 pr->prog, pr->role, pr->loc_to_sh, pr->loc_sh_map, pr->loc_sh_on,
-                 pr->loc_sh_bias, pr->loc_sh_str, pr->loc_sh_dbg,
-                 mv, b7, g_sh_tex, (int)glIsTexture(g_sh_tex), (unsigned)glGetError());
-        glog(pmsg);
+    if (g_sh_ready && g_sh_prog_cnt < 12 && pr->loc_sh_map >= 0) {
+        int seen = 0;
+        for (int i = 0; i < g_sh_prog_cnt; i++) if (g_sh_prog_seen[i] == pr->prog) seen = 1;
+        if (!seen) {
+            g_sh_prog_seen[g_sh_prog_cnt++] = pr->prog;
+            GLint mv = -99, b7 = -1, cur_at = GL_TEXTURE0;
+            glGetUniformiv(pr->prog, pr->loc_sh_map, &mv);
+            glGetIntegerv(GL_ACTIVE_TEXTURE, &cur_at);
+            C_ORIG(ActiveTexture, GL_TEXTURE7);
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &b7);
+            C_ORIG(ActiveTexture, (GLenum)cur_at);
+            char pmsg[280];
+            snprintf(pmsg, sizeof(pmsg),
+                     "sh-prog p=%u r=%d sk=%d loc(mvp=%d pos=%d to=%d map=%d on=%d b=%d st=%d db=%d) mv=%d b7=%d sh=%u err=0x%x",
+                     pr->prog, pr->role, pr->is_skinned, pr->loc_mvp, pr->loc_pos,
+                     pr->loc_to_sh, pr->loc_sh_map, pr->loc_sh_on,
+                     pr->loc_sh_bias, pr->loc_sh_str, pr->loc_sh_dbg,
+                     mv, b7, g_sh_tex, (unsigned)glGetError());
+            glog(pmsg);
+        }
     }
 }
 
@@ -1528,6 +1580,7 @@ static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
     if (!g_depth_mask) { g_st_sk_dmask++; return; }
     struct ProgRec *pr = prog_slot(g_cur_prog);
     int is_caster = (pr->role == ROLE_WORLD) ||
+                    (g_sh_cast_alpha && pr->role == ROLE_ALPHA) ||
                     (g_sh_cast_skin && pr->role == ROLE_WORLD_SKIN && !pr->is_skinned);
     if (!is_caster) {
         g_st_sk_role++;
