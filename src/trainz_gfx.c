@@ -715,7 +715,15 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "\nvoid main()\n{\n"
         "  gfx_orig_main();\n"
         "  lowp float gfxs = gfxShadow();\n"
-        "  if (uGfxShDbg > 0.5) {\n"
+        "  if (uGfxShDbg > 1.5) {\n"
+        "    GFX_HP vec3 sp = vGfxShadowPos;\n"
+        "    if (sp.x <= 0.0 || sp.x >= 1.0 || sp.y <= 0.0 || sp.y >= 1.0) {\n"
+        "      gl_FragColor.rgb = vec3(0.0, 0.0, 0.8);\n"
+        "    } else {\n"
+        "      GFX_HP float sd = gfxUnpackD(texture2D(uGfxShadowMap, sp.xy).xy);\n"
+        "      gl_FragColor.rgb = vec3(sd, clamp(sp.z, 0.0, 1.0), 0.0);\n"
+        "    }\n"
+        "  } else if (uGfxShDbg > 0.5) {\n"
         "    lowp vec3 dcol = mix(vec3(0.20, 0.35, 1.0), vec3(0.85, 1.0, 0.85), gfxs);\n"
         "    gl_FragColor.rgb = mix(gl_FragColor.rgb, dcol, 0.55);\n"
         "  } else {\n"
@@ -1022,6 +1030,20 @@ static void run_shadow_pass(void) {
     }
     g_st_played += played;
     if (played > 0) g_sh_ready = 1;
+    if (g_frame_id == 10 || g_frame_id == 60) {
+        unsigned char cpx[4] = {0}, kpx[4] = {0};
+        GLint maxu = 0;
+        glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &maxu);
+        glReadPixels(g_sh_size / 2, g_sh_size / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, cpx);
+        glReadPixels(4, 4, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, kpx);
+        GLenum gerr = glGetError();
+        char pmsg[200];
+        snprintf(pmsg, sizeof(pmsg),
+                 "fbo-px f=%u ctr=(%u,%u,%u,%u) crn=(%u,%u,%u,%u) maxu=%d err=0x%x",
+                 g_frame_id, cpx[0], cpx[1], cpx[2], cpx[3],
+                 kpx[0], kpx[1], kpx[2], kpx[3], maxu, (unsigned)gerr);
+        glog(pmsg);
+    }
 
     C_ORIG(BindBuffer, GL_ARRAY_BUFFER, (GLuint)sv_a0_vbo);
     if (sv_a0_sz >= 1 && sv_a0_sz <= 4 && sv_a0_ty != 0 && (sv_a0_vbo != 0 || sv_a0_ptr != NULL)) {
@@ -1225,10 +1247,12 @@ static int is_recv_role(int r) {
 }
 
 static void sync_prog_shadow(struct ProgRec *pr) {
-    if (g_tex7_dirty && g_sh_ready) {
+    if (g_sh_ready) {
+        GLint cur_at = GL_TEXTURE0;
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &cur_at);
         C_ORIG(ActiveTexture, GL_TEXTURE7);
         C_ORIG(BindTexture, GL_TEXTURE_2D, g_sh_tex);
-        C_ORIG(ActiveTexture, g_active_tex);
+        C_ORIG(ActiveTexture, (GLenum)cur_at);
         g_tex7_dirty = 0;
     }
     if (pr->sync_frame != g_frame_id) {
@@ -1237,7 +1261,7 @@ static void sync_prog_shadow(struct ProgRec *pr) {
         if (pr->loc_sh_texel >= 0) C_ORIG(Uniform1f, pr->loc_sh_texel, 1.0f / (float)g_sh_size);
         if (pr->loc_sh_bias >= 0) C_ORIG(Uniform1f, pr->loc_sh_bias, g_sh_bias);
         if (pr->loc_sh_str >= 0) C_ORIG(Uniform1f, pr->loc_sh_str, g_sh_str);
-        if (pr->loc_sh_dbg >= 0) C_ORIG(Uniform1f, pr->loc_sh_dbg, g_shadow_mode == 2 ? 1.0f : 0.0f);
+        if (pr->loc_sh_dbg >= 0) C_ORIG(Uniform1f, pr->loc_sh_dbg, g_shadow_mode >= 2 ? (float)(g_shadow_mode - 1) : 0.0f);
     }
     int on = (g_shadow_mode > 0 && g_sh_ready && g_cam_valid && pr->has_mvp && pr->is_persp);
     if (pr->loc_sh_on >= 0) C_ORIG(Uniform1f, pr->loc_sh_on, on ? 1.0f : 0.0f);
