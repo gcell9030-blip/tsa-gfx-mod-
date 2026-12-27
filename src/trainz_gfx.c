@@ -173,8 +173,8 @@ static int g_sh_obj_dp = 1;
 static int g_sh_exact_prev = 1;
 static int g_sh_fix_cam = 1;
 static float g_mb_str = 0.00f;
-static float g_mb_rad = 0.85f;
-static float g_mb_speed = 0.85f;
+static float g_mb_rad = 0.00f;
+static float g_mb_speed = 0.00f;
 static float g_mb_edge = 0.28f;
 static uint32_t g_mb_last_f = 0;
 static float g_spec_str = 0.00f;
@@ -719,7 +719,7 @@ static void load_cfg(void) {
     }
     char msg[600];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.22 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fxc=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.23 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fxc=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_far_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sh_poly_f, g_sh_poly_u, g_sh_obj_dp, g_sh_exact_prev, g_sh_fix_cam,
              g_fog_on, g_fog_start, g_fog_end, g_fog_density, g_fog_curve,
@@ -2223,6 +2223,7 @@ static void run_shadow_pass(void) {
     GLboolean e_st = glIsEnabled(GL_STENCIL_TEST);
     GLboolean e_po = glIsEnabled(GL_POLYGON_OFFSET_FILL);
     GLboolean e_di = glIsEnabled(GL_DITHER);
+    GLboolean e_di = glIsEnabled(GL_DITHER);
     glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &sv_a0_en);
     glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &sv_a0_vbo);
     glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_SIZE, &sv_a0_sz);
@@ -2372,6 +2373,7 @@ static void run_shadow_pass(void) {
     if (e_sc) C_ORIG(Enable, GL_SCISSOR_TEST); else C_ORIG(Disable, GL_SCISSOR_TEST);
     if (e_st) C_ORIG(Enable, GL_STENCIL_TEST); else C_ORIG(Disable, GL_STENCIL_TEST);
     if (e_po) C_ORIG(Enable, GL_POLYGON_OFFSET_FILL); else C_ORIG(Disable, GL_POLYGON_OFFSET_FILL);
+    if (e_di) C_ORIG(Enable, GL_DITHER); else C_ORIG(Disable, GL_DITHER);
     if (e_di) C_ORIG(Enable, GL_DITHER); else C_ORIG(Disable, GL_DITHER);
 
     C_ORIG(ActiveTexture, GL_TEXTURE0);
