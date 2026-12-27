@@ -715,20 +715,13 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "\nvoid main()\n{\n"
         "  gfx_orig_main();\n"
         "  lowp float gfxs = gfxShadow();\n"
-        "  if (uGfxShDbg > 1.5 && uGfxShadowOn > 0.5) {
-"
-        "    GFX_HP vec3 sp = vGfxShadowPos;
-"
-        "    if (sp.x > 0.004 && sp.x < 0.996 && sp.y > 0.004 && sp.y < 0.996) {
-"
-        "      GFX_HP float sd = gfxUnpackD(texture2D(uGfxShadowMap, sp.xy).xy);
-"
-        "      gl_FragColor.rgb = vec3(sd, clamp(sp.z, 0.0, 1.0), (sp.z - uGfxBias > sd) ? 0.45 : 0.0);
-"
-        "    }
-"
-        "  } else if (uGfxShDbg > 0.5 && uGfxShadowOn > 0.5) {
-"
+        "  if (uGfxShDbg > 1.5 && uGfxShadowOn > 0.5) {\n"
+        "    GFX_HP vec3 sp = vGfxShadowPos;\n"
+        "    if (sp.x > 0.004 && sp.x < 0.996 && sp.y > 0.004 && sp.y < 0.996) {\n"
+        "      GFX_HP float sd = gfxUnpackD(texture2D(uGfxShadowMap, sp.xy).xy);\n"
+        "      gl_FragColor.rgb = vec3(sd, clamp(sp.z, 0.0, 1.0), (sp.z - uGfxBias > sd) ? 0.45 : 0.0);\n"
+        "    }\n"
+        "  } else if (uGfxShDbg > 0.5 && uGfxShadowOn > 0.5) {\n"
         "    lowp vec3 dcol = mix(vec3(0.20, 0.35, 1.0), vec3(0.85, 1.0, 0.85), gfxs);\n"
         "    gl_FragColor.rgb = mix(gl_FragColor.rgb, dcol, 0.55);\n"
         "  } else {\n"
