@@ -138,8 +138,8 @@ static float g_sh_bias_scale = 1.60f;
 static int g_sh_size = 2048;
 static float g_sh_range = 75.0f;
 static float g_sh_depth = 260.0f;
-static float g_sh_str = 0.50f;
-static float g_sh_bias = 0.00075f;
+static float g_sh_str = 0.45f;
+static float g_sh_bias = 0.00090f;
 static int g_sh_far_on = 1;
 static int g_sh_far_size = 1024;
 static float g_sh_far_range = 850.0f;
@@ -164,6 +164,11 @@ static int g_tsway_min_cnt = 120;
 static int g_tsway_axis = 0;
 static int g_aniso = 8;
 static int g_msaa = 4;
+static float g_gi_str = 0.55f;
+static float g_scat_str = 0.50f;
+static float g_grade_str = 0.65f;
+static float g_sh_lift = 0.35f;
+static int g_sh_skip_alpha_nocut = 0;
 static uint32_t g_sway_frame = 0xFFFFFFFFu;
 static int g_sway_mat_ok = 0;
 static float g_sway_mat[16];
@@ -194,7 +199,7 @@ static float g_sun_dir[3] = { 0.42f, 0.58f, 0.70f };
 static int g_sh_sun_auto = 1;
 static int g_sh_sun_flip = 0;
 static int g_sh_auto_flip_neg = 1;
-static float g_sh_alpha_cut = 0.15f;
+static float g_sh_alpha_cut = 0.40f;
 static GLuint g_dp_aprog = 0;
 static GLint g_dp_aloc_mvp = -1;
 static GLint g_dp_aloc_tex = -1;
@@ -285,6 +290,11 @@ struct ProgRec {
     GLint loc_fog_range;
     GLint loc_fog_col;
     GLint loc_fog_curve;
+    GLint loc_cam_f;
+    GLint loc_cam_r;
+    GLint loc_cam_u;
+    GLint loc_sun_dir;
+    GLint loc_rt_fx;
     int uv_queried;
     GLint loc_uv;
     GLint loc_diff;
@@ -602,6 +612,11 @@ static void load_cfg(void) {
             else if (strcmp(k, "train_sway_axis") == 0) g_tsway_axis = atoi(v) != 0;
             else if (strcmp(k, "aniso") == 0) g_aniso = atoi(v);
             else if (strcmp(k, "aa_msaa") == 0) g_msaa = atoi(v);
+            else if (strcmp(k, "gi_str") == 0) g_gi_str = strtof(v, NULL);
+            else if (strcmp(k, "scatter_str") == 0) g_scat_str = strtof(v, NULL);
+            else if (strcmp(k, "grade_str") == 0) g_grade_str = strtof(v, NULL);
+            else if (strcmp(k, "shadow_lift") == 0) g_sh_lift = strtof(v, NULL);
+            else if (strcmp(k, "shadow_skip_alpha_nocut") == 0) g_sh_skip_alpha_nocut = atoi(v) != 0;
         }
         fclose(f);
     }
@@ -631,15 +646,20 @@ static void load_cfg(void) {
     if (g_aniso > 16) g_aniso = 16;
     if (g_msaa < 0) g_msaa = 0;
     if (g_msaa > 8) g_msaa = 8;
+    g_gi_str = gf_clamp(g_gi_str, 0.0f, 1.5f);
+    g_scat_str = gf_clamp(g_scat_str, 0.0f, 1.5f);
+    g_grade_str = gf_clamp(g_grade_str, 0.0f, 1.5f);
+    g_sh_lift = gf_clamp(g_sh_lift, 0.0f, 1.0f);
     build_light_mat();
-    char msg[400];
+    char msg[460];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.12 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.13 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias,
              g_fog_on, g_fog_start, g_fog_end, g_fog_density, g_fog_curve,
              g_tsway_on, g_tsway_amp, g_tsway_speed, g_tsway_min_cnt, g_tsway_axis,
              g_msaa, g_aniso,
+             g_gi_str, g_scat_str, g_grade_str, g_sh_lift, g_sh_skip_alpha_nocut,
              g_sun_dir[0], g_sun_dir[1], g_sun_dir[2]);
     glog(msg);
 }
@@ -813,12 +833,17 @@ static char *inject_vs_shadow(const char *name, const char *src, size_t len) {
             "uniform highp mat4 uGfxToShadowFar;\n"
             "varying highp vec3 vGfxShadowPos;\n"
             "varying highp vec3 vGfxShadowPosFar;\n"
-            "varying highp float vGfxFogDist;\n";
+            "varying highp float vGfxFogDist;\n"
+            "uniform highp vec3 uGfxCamF;\n"
+            "uniform highp vec3 uGfxCamR;\n"
+            "uniform highp vec3 uGfxCamU;\n"
+            "varying highp vec3 vGfxRay;\n";
         const char *add =
             "gl_Position = vertex.screenPosition;\n"
             "  vGfxShadowPos = (uGfxShadowOn > 0.5) ? (uGfxToShadow * vec4(vertex.position, 1.0)).xyz : vec3(-1.0);\n"
             "  vGfxShadowPosFar = (uGfxShadowOn > 0.5) ? (uGfxToShadowFar * vec4(vertex.position, 1.0)).xyz : vec3(-1.0);\n"
-            "  vGfxFogDist = max(0.0, gl_Position.w);\n";
+            "  vGfxFogDist = max(0.0, gl_Position.w);\n"
+            "  vGfxRay = uGfxCamF * gl_Position.w + uGfxCamR * gl_Position.x + uGfxCamU * gl_Position.y;\n";
         size_t p1 = (size_t)(mp - src), p2 = (size_t)(hit - src);
         size_t dlen = strlen(decl), nlen = strlen(needle), alen = strlen(add);
         char *out = (char *)malloc(len + dlen + alen + 16);
@@ -840,7 +865,11 @@ static char *inject_vs_shadow(const char *name, const char *src, size_t len) {
         "uniform highp mat4 uGfxToShadowFar;\n"
         "varying highp vec3 vGfxShadowPos;\n"
         "varying highp vec3 vGfxShadowPosFar;\n"
-        "varying highp float vGfxFogDist;\n";
+        "varying highp float vGfxFogDist;\n"
+        "uniform highp vec3 uGfxCamF;\n"
+        "uniform highp vec3 uGfxCamR;\n"
+        "uniform highp vec3 uGfxCamU;\n"
+        "varying highp vec3 vGfxRay;\n";
     const char *ren = "void gfx_orig_main";
     const char *wrap =
         "\nvoid main()\n{\n"
@@ -848,6 +877,7 @@ static char *inject_vs_shadow(const char *name, const char *src, size_t len) {
         "  vGfxShadowPos = (uGfxShadowOn > 0.5) ? (uGfxToShadow * vec4(position, 1.0)).xyz : vec3(-1.0);\n"
         "  vGfxShadowPosFar = (uGfxShadowOn > 0.5) ? (uGfxToShadowFar * vec4(position, 1.0)).xyz : vec3(-1.0);\n"
         "  vGfxFogDist = max(0.0, gl_Position.w);\n"
+        "  vGfxRay = uGfxCamF * gl_Position.w + uGfxCamR * gl_Position.x + uGfxCamU * gl_Position.y;\n"
         "}\n";
     size_t p1 = (size_t)(mp - src);
     size_t dlen = strlen(decl), rlen = strlen(ren), wlen = strlen(wrap);
@@ -923,9 +953,12 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "uniform GFX_HP vec3 uGfxFogRange;\n"
         "uniform lowp vec3 uGfxFogColor;\n"
         "uniform GFX_HP float uGfxFogCurve;\n"
+        "uniform GFX_HP vec3 uGfxSunDir;\n"
+        "uniform lowp vec4 uGfxRtFx;\n"
         "varying GFX_HP vec3 vGfxShadowPos;\n"
         "varying GFX_HP vec3 vGfxShadowPosFar;\n"
         "varying GFX_HP float vGfxFogDist;\n"
+        "varying GFX_HP vec3 vGfxRay;\n"
         "GFX_HP float gfxUnpackD(GFX_HP vec2 rg){ return rg.x + rg.y * (1.0 / 255.0); }\n"
         "GFX_HP float gfxTapS(sampler2D smap, GFX_HP vec2 uv, GFX_HP float refD){\n"
         "  GFX_HP float sd = gfxUnpackD(texture2D(smap, uv).xy);\n"
@@ -1020,19 +1053,62 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "    lowp vec3 dcol = mix(vec3(0.20, 0.35, 1.0), vec3(0.85, 1.0, 0.85), gfxs);\n"
         "    gl_FragColor.rgb = mix(gl_FragColor.rgb, dcol, 0.55);\n"
         "  } else {\n"
-        "    lowp float shLum = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));\n"
-        "    lowp float shW = mix(0.28, 1.0, smoothstep(0.06, 0.40, shLum));\n"
-        "    lowp float shEff = uGfxShStr * shW;\n"
-        "    lowp float shMul = mix(1.0 - shEff, 1.0, gfxs);\n"
-        "    lowp vec3 shTint = mix(vec3(0.92, 0.95, 1.0), vec3(1.0), mix(1.0, gfxs, shW));\n"
-        "    gl_FragColor.rgb *= shMul * shTint;\n"
+        "    mediump vec3 baseCol = gl_FragColor.rgb;\n"
+        "    mediump float shLum = dot(baseCol, vec3(0.299, 0.587, 0.114));\n"
+        "    mediump float shW = mix(0.10, 1.0, smoothstep(0.18, 0.62, shLum));\n"
+        "    mediump float shEff = uGfxShStr * shW;\n"
+        "    mediump float shMul = mix(1.0 - shEff, 1.0, gfxs);\n"
+        "    lowp vec3 shTint = mix(vec3(0.94, 0.96, 1.0), vec3(1.0), mix(1.0, gfxs, shW));\n"
+        "    mediump vec3 col = baseCol * shMul * shTint;\n"
+        "    GFX_HP float sunElev = clamp(uGfxSunDir.z, 0.0, 1.0);\n"
+        "    mediump float dayF = smoothstep(0.02, 0.28, sunElev);\n"
+        "    GFX_HP float rLen2 = dot(vGfxRay, vGfxRay);\n"
+        "    GFX_HP vec3 vDir = (rLen2 > 1e-4) ? (vGfxRay / sqrt(rLen2)) : vec3(0.0, 1.0, 0.0);\n"
+        "    GFX_HP float sunDot = clamp(dot(vDir, uGfxSunDir), 0.0, 1.0);\n"
+        "    GFX_HP float sd2 = sunDot * sunDot;\n"
+        "    GFX_HP float sd4 = sd2 * sd2;\n"
+        "    GFX_HP float sd8 = sd4 * sd4;\n"
+        "    GFX_HP float mie = sd4 * sunDot * 0.62 + sd8 * sd8 * sd4 * sd2 * 0.38;\n"
+        "    if (gl_FragColor.a > 0.004) {\n"
+        "      mediump float giStr = uGfxRtFx.x * dayF;\n"
+        "      mediump float liftStr = uGfxRtFx.w * dayF;\n"
+        "      mediump float nonBlk = smoothstep(0.015, 0.14, shLum);\n"
+        "      mediump float liftMask = nonBlk * (1.0 - smoothstep(0.16, 0.54, shLum));\n"
+        "      lowp vec3 skyFill = vec3(0.76, 0.87, 1.00);\n"
+        "      lowp vec3 grdBounce = vec3(1.00, 0.90, 0.74);\n"
+        "      lowp vec3 ambCol = mix(grdBounce, skyFill, clamp(0.45 + vDir.z * 0.35, 0.15, 0.85));\n"
+        "      col += ambCol * ((1.0 - gfxs) * giStr * 0.075 * nonBlk * (0.45 + 0.55 * liftMask));\n"
+        "      col += vec3(0.91, 0.93, 0.97) * (liftMask * liftStr * 0.12);\n"
+        "      lowp vec3 sunWarm = mix(vec3(1.10, 0.95, 0.78), vec3(1.04, 1.01, 0.96), smoothstep(0.18, 0.70, sunElev));\n"
+        "      col *= mix(vec3(1.0), sunWarm, gfxs * giStr * 0.24);\n"
+        "    }\n"
         "    if (uGfxFogOn > 0.5 && gl_FragColor.a > 0.004) {\n"
         "      GFX_HP float fD = max(0.0, vGfxFogDist - uGfxFogRange.x) * uGfxFogRange.y;\n"
         "      GFX_HP float fL = clamp(fD, 0.0, 1.0);\n"
         "      GFX_HP float fT = (uGfxFogCurve > 0.05) ? (1.0 - exp(-min(fD * uGfxFogCurve, 12.0))) : (fL * fL * (3.0 - 2.0 * fL));\n"
+        "      lowp vec3 scatCol = mix(vec3(1.00, 0.68, 0.38), vec3(1.00, 0.92, 0.76), smoothstep(0.15, 0.68, sunElev));\n"
+        "      mediump float scatK = clamp(mie * uGfxRtFx.y * dayF * 0.75, 0.0, 0.80);\n"
+        "      lowp vec3 fCol = mix(uGfxFogColor, scatCol, scatK);\n"
         "      lowp float fA = clamp(fT * uGfxFogRange.z * gl_FragColor.a, 0.0, 1.0);\n"
-        "      gl_FragColor.rgb = mix(gl_FragColor.rgb, uGfxFogColor, fA);\n"
+        "      col = mix(col, fCol, fA);\n"
+        "      mediump float veilD = clamp(vGfxFogDist * 0.0022, 0.0, 1.0);\n"
+        "      mediump float veilA = veilD * mie * uGfxRtFx.y * dayF * 0.13 * gl_FragColor.a;\n"
+        "      col = mix(col, scatCol, clamp(veilA, 0.0, 0.22));\n"
         "    }\n"
+        "    mediump float grStr = uGfxRtFx.z;\n"
+        "    if (grStr > 0.01 && gl_FragColor.a > 0.004) {\n"
+        "      mediump float l2 = dot(col, vec3(0.299, 0.587, 0.114));\n"
+        "      mediump float mx = max(col.r, max(col.g, col.b));\n"
+        "      mediump float mn = min(col.r, min(col.g, col.b));\n"
+        "      mediump float sat = mx - mn;\n"
+        "      col = mix(vec3(l2), col, 1.0 + 0.14 * grStr * (1.0 - clamp(sat, 0.0, 1.0)));\n"
+        "      col = max(col, vec3(0.0));\n"
+        "      mediump vec3 lin = col * col * 1.15 + vec3(0.008 * smoothstep(0.01, 0.10, l2));\n"
+        "      mediump vec3 fil = (lin * (2.51 * lin + 0.03)) / (lin * (2.43 * lin + 0.59) + 0.14);\n"
+        "      fil = sqrt(clamp(fil, 0.0, 1.0));\n"
+        "      col = mix(col, fil, clamp(grStr * 0.52, 0.0, 0.70));\n"
+        "    }\n"
+        "    gl_FragColor.rgb = col;\n"
         "  }\n"
         "}\n";
     size_t p1 = (size_t)(mp - src);
@@ -1068,6 +1144,8 @@ static struct ProgRec *prog_slot(GLuint prog) {
         g_pc[i].loc_sh_texel_far = g_pc[i].loc_sh_bias_far = -1;
         g_pc[i].loc_fog_on = g_pc[i].loc_fog_range = g_pc[i].loc_fog_col = -1;
         g_pc[i].loc_fog_curve = -1;
+        g_pc[i].loc_cam_f = g_pc[i].loc_cam_r = g_pc[i].loc_cam_u = -1;
+        g_pc[i].loc_sun_dir = g_pc[i].loc_rt_fx = -1;
         g_pc[i].has_raw_light = 0;
         return &g_pc[i];
     }
@@ -1499,6 +1577,7 @@ static uint32_t draw_shadow_records(const float center[3], const float lmat[16],
         }
         int use_cut = (r->role == ROLE_ALPHA && g_dp_aprog && g_sh_alpha_cut > 0.005f &&
                        r->has_uv && r->uv_vbo != 0 && r->tex0 != 0);
+        if (r->role == ROLE_ALPHA && !use_cut && g_sh_skip_alpha_nocut) continue;
         if (use_cut != cur_dp_a) {
             cur_dp_a = use_cut;
             if (use_cut) {
@@ -2043,6 +2122,30 @@ static void sync_prog_shadow(struct ProgRec *pr) {
     if (pr->loc_sh_on >= 0) C_ORIG(Uniform1f, pr->loc_sh_on, on ? 1.0f : 0.0f);
     if (pr->loc_sh_far_on >= 0) C_ORIG(Uniform1f, pr->loc_sh_far_on, far_on ? 1.0f : 0.0f);
     if (pr->loc_fog_on >= 0) C_ORIG(Uniform1f, pr->loc_fog_on, fog_on ? 1.0f : 0.0f);
+    {
+        const float *sv = g_live_sun_valid ? g_live_sun : g_sun_dir;
+        float sx = sv[0], sy = sv[1], sz = sv[2];
+        if (g_sh_sun_flip) { sx = -sx; sy = -sy; sz = -sz; }
+        else if (g_sh_auto_flip_neg && sz < 0.0f) { sx = -sx; sy = -sy; sz = -sz; }
+        float sl = gf_sqrt(sx * sx + sy * sy + sz * sz);
+        if (sl > 1e-4f) { sx /= sl; sy /= sl; sz /= sl; }
+        else { sx = 0.42f; sy = 0.58f; sz = 0.70f; }
+        if (pr->loc_sun_dir >= 0) C_ORIG(Uniform3f, pr->loc_sun_dir, sx, sy, sz);
+    }
+    if (pr->loc_rt_fx >= 0) glUniform4f(pr->loc_rt_fx, g_gi_str, g_scat_str, g_grade_str, g_sh_lift);
+    if (pr->loc_cam_f >= 0 || pr->loc_cam_r >= 0 || pr->loc_cam_u >= 0) {
+        if (g_cam_valid && gf_abs(g_cam.fx) > 1e-4f && gf_abs(g_cam.fy) > 1e-4f) {
+            float inv_fx = 1.0f / g_cam.fx;
+            float inv_fy = 1.0f / g_cam.fy;
+            if (pr->loc_cam_f >= 0) C_ORIG(Uniform3f, pr->loc_cam_f, g_cam.f[0], g_cam.f[1], g_cam.f[2]);
+            if (pr->loc_cam_r >= 0) C_ORIG(Uniform3f, pr->loc_cam_r, g_cam.r[0] * inv_fx, g_cam.r[1] * inv_fx, g_cam.r[2] * inv_fx);
+            if (pr->loc_cam_u >= 0) C_ORIG(Uniform3f, pr->loc_cam_u, g_cam.u[0] * inv_fy, g_cam.u[1] * inv_fy, g_cam.u[2] * inv_fy);
+        } else {
+            if (pr->loc_cam_f >= 0) C_ORIG(Uniform3f, pr->loc_cam_f, 0.0f, 1.0f, 0.0f);
+            if (pr->loc_cam_r >= 0) C_ORIG(Uniform3f, pr->loc_cam_r, 0.0f, 0.0f, 0.0f);
+            if (pr->loc_cam_u >= 0) C_ORIG(Uniform3f, pr->loc_cam_u, 0.0f, 0.0f, 0.0f);
+        }
+    }
     if (g_shadow_mode > 0 && g_cam_valid && pr->has_mvp && pr->is_persp && pr->loc_to_sh >= 0) {
         build_to_shadow(pr->last_mvp, pr->last_to_sh, 1);
         C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
@@ -2107,11 +2210,16 @@ static void hook_UseProgram(GLuint program) {
         pr->loc_fog_range = glGetUniformLocation(program, "uGfxFogRange");
         pr->loc_fog_col = glGetUniformLocation(program, "uGfxFogColor");
         pr->loc_fog_curve = glGetUniformLocation(program, "uGfxFogCurve");
+        pr->loc_cam_f = glGetUniformLocation(program, "uGfxCamF");
+        pr->loc_cam_r = glGetUniformLocation(program, "uGfxCamR");
+        pr->loc_cam_u = glGetUniformLocation(program, "uGfxCamU");
+        pr->loc_sun_dir = glGetUniformLocation(program, "uGfxSunDir");
+        pr->loc_rt_fx = glGetUniformLocation(program, "uGfxRtFx");
         if (pr->loc_sh_map_far >= 0) C_ORIG(Uniform1i, pr->loc_sh_map_far, 6);
         if (pr->loc_sh_map >= 0) C_ORIG(Uniform1i, pr->loc_sh_map, 7);
     }
     if (pr->loc_time >= 0) C_ORIG(Uniform1f, pr->loc_time, get_time_sec());
-    if ((g_shadow_mode > 0 || g_fog_on) && is_recv_role(pr->role)) sync_prog_shadow(pr);
+    if ((g_shadow_mode > 0 || g_fog_on || g_gi_str > 0.005f || g_grade_str > 0.005f || g_sh_lift > 0.005f) && is_recv_role(pr->role)) sync_prog_shadow(pr);
 }
 
 static void hook_UniformMatrix4fv(GLint loc, GLsizei count, GLboolean trans, const GLfloat *val) {
@@ -2167,6 +2275,30 @@ static void hook_UniformMatrix4fv(GLint loc, GLsizei count, GLboolean trans, con
         int fog_on = (g_fog_on && g_cam_valid && pr->is_persp && g_fog_density > 0.005f);
         if (pr->loc_sh_far_on >= 0) C_ORIG(Uniform1f, pr->loc_sh_far_on, far_on ? 1.0f : 0.0f);
         if (pr->loc_fog_on >= 0) C_ORIG(Uniform1f, pr->loc_fog_on, fog_on ? 1.0f : 0.0f);
+    {
+        const float *sv = g_live_sun_valid ? g_live_sun : g_sun_dir;
+        float sx = sv[0], sy = sv[1], sz = sv[2];
+        if (g_sh_sun_flip) { sx = -sx; sy = -sy; sz = -sz; }
+        else if (g_sh_auto_flip_neg && sz < 0.0f) { sx = -sx; sy = -sy; sz = -sz; }
+        float sl = gf_sqrt(sx * sx + sy * sy + sz * sz);
+        if (sl > 1e-4f) { sx /= sl; sy /= sl; sz /= sl; }
+        else { sx = 0.42f; sy = 0.58f; sz = 0.70f; }
+        if (pr->loc_sun_dir >= 0) C_ORIG(Uniform3f, pr->loc_sun_dir, sx, sy, sz);
+    }
+    if (pr->loc_rt_fx >= 0) glUniform4f(pr->loc_rt_fx, g_gi_str, g_scat_str, g_grade_str, g_sh_lift);
+    if (pr->loc_cam_f >= 0 || pr->loc_cam_r >= 0 || pr->loc_cam_u >= 0) {
+        if (g_cam_valid && gf_abs(g_cam.fx) > 1e-4f && gf_abs(g_cam.fy) > 1e-4f) {
+            float inv_fx = 1.0f / g_cam.fx;
+            float inv_fy = 1.0f / g_cam.fy;
+            if (pr->loc_cam_f >= 0) C_ORIG(Uniform3f, pr->loc_cam_f, g_cam.f[0], g_cam.f[1], g_cam.f[2]);
+            if (pr->loc_cam_r >= 0) C_ORIG(Uniform3f, pr->loc_cam_r, g_cam.r[0] * inv_fx, g_cam.r[1] * inv_fx, g_cam.r[2] * inv_fx);
+            if (pr->loc_cam_u >= 0) C_ORIG(Uniform3f, pr->loc_cam_u, g_cam.u[0] * inv_fy, g_cam.u[1] * inv_fy, g_cam.u[2] * inv_fy);
+        } else {
+            if (pr->loc_cam_f >= 0) C_ORIG(Uniform3f, pr->loc_cam_f, 0.0f, 1.0f, 0.0f);
+            if (pr->loc_cam_r >= 0) C_ORIG(Uniform3f, pr->loc_cam_r, 0.0f, 0.0f, 0.0f);
+            if (pr->loc_cam_u >= 0) C_ORIG(Uniform3f, pr->loc_cam_u, 0.0f, 0.0f, 0.0f);
+        }
+    }
         if (g_cam_valid && pr->is_persp && pr->loc_to_sh >= 0) {
             build_to_shadow(val, pr->last_to_sh, 1);
             C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
