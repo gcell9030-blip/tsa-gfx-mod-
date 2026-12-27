@@ -715,7 +715,7 @@ static void load_cfg(void) {
     }
     char msg[600];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.20 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fxc=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.21 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fxc=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_far_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sh_poly_f, g_sh_poly_u, g_sh_obj_dp, g_sh_exact_prev, g_sh_fix_cam,
              g_fog_on, g_fog_start, g_fog_end, g_fog_density, g_fog_curve,
@@ -1565,7 +1565,7 @@ static const struct PrevRec *lookup_prev_rec(
             if (d > dr) dr = d;
         }
     }
-    if (dr > ((m_cnt == 1) ? 0.85f : 0.45f)) return NULL;
+    if (dr > ((m_cnt == 1) ? 2.00f : 0.45f)) return NULL;
     if (out_dp) { out_dp[0] = bdx; out_dp[1] = bdy; out_dp[2] = bdz; }
     if (out_dr) *out_dr = dr;
     return best;
@@ -1921,7 +1921,7 @@ static void add_wref(const struct DrawRec *r) {
     if (g_wref_cnt < WREF_CAP) {
         id = g_wref_cnt++;
     } else if (r->count >= 90) {
-        uint32_t oldest_age = 45u;
+        uint32_t oldest_age = 15u;
         for (int i = 0; i < WREF_CAP; i++) {
             uint32_t age = g_frame_id - g_wref[i].last_seen;
             if (age > oldest_age) { oldest_age = age; id = i; }
@@ -1993,7 +1993,8 @@ static void fix_cam_from_world(void) {
                 gf_abs(cb.fy - g_cam.fy) > g_cam.fy * 0.02f) continue;
             float dr = cam_rot_diff(&cb, &g_cam);
             if (dr > max_cdr) max_cdr = dr;
-            if (dr > 0.65f) continue;
+            if (pass == 2 && dr > 0.65f) continue;
+            if (dr > 2.00f) continue;
             if (wid >= 0) {
                 g_wref[wid].last_seen = g_frame_id;
                 seen_wr++;
@@ -2145,6 +2146,26 @@ static void fix_cam_from_world(void) {
         glog(wmsg);
     }
 }
+
+struct LiveCamCand {
+    struct CamBasis cb;
+    float org[3];
+};
+static struct LiveCamCand g_lcand[16];
+static int g_lcand_cnt = 0;
+static int g_lcam_ok = 0;
+static int g_live_cam_logs = 0;
+static int g_3d_world_draws = 0;
+static uint32_t g_last_3d_f = 0;
+static GLint g_last_3d_fbo = 0;
+static GLint g_last_3d_vp[4] = {0, 0, 0, 0};
+static int g_mb_seen_logged = 0;
+static int g_mb_trig_logs = 0;
+static int g_mb_miss_logs = 0;
+static int g_mb_trig_why = 0;
+static int g_mb_trig_r = 0;
+static int g_mb_trig_cnt = 0;
+static int g_mb_dbg_r = -1, g_mb_dbg_p = -1, g_mb_dbg_h = -1, g_mb_dbg_m = -1;
 
 static void run_shadow_pass(void) {
     if (!init_shadow_gl()) return;
@@ -2375,6 +2396,17 @@ static void run_shadow_pass(void) {
     g_sh_dp[0] = g_dp_vel[0]; g_sh_dp[1] = g_dp_vel[1]; g_sh_dp[2] = g_dp_vel[2];
     g_dp_cand_cnt = 0;
     g_dp_locked = 0;
+    if (g_3d_world_draws >= 12 && g_mb_last_f != g_frame_id && g_mb_str > 0.005f &&
+        g_mb_miss_logs < 3 && (g_frame_id % 60u) == 0u) {
+        g_mb_miss_logs++;
+        char mm[180];
+        snprintf(mm, sizeof(mm), "mb-miss f=%u 3dw=%d last_r=%d last_p=%d last_h=%d last_m=%d vp=%dx%d",
+                 g_frame_id, g_3d_world_draws, g_mb_dbg_r, g_mb_dbg_p, g_mb_dbg_h, g_mb_dbg_m, g_vp_w, g_vp_h);
+        glog(mm);
+    }
+    g_lcam_ok = 0;
+    g_lcand_cnt = 0;
+    g_3d_world_draws = 0;
     g_world_seen = 0;
     g_sky_ord = 0;
     if (g_frame_id == 1 || g_frame_id == 10 || g_frame_id == 60 || g_frame_id == 180 || g_frame_id == 300) {
@@ -2790,6 +2822,56 @@ static void hook_UseProgram(GLuint program) {
     if ((g_shadow_mode > 0 || g_fog_on || g_gi_str > 0.005f || g_grade_str > 0.005f || g_sh_lift > 0.005f || g_spec_str > 0.005f || g_fres_str > 0.005f || g_ice_grade > 0.005f || gf_abs(g_brightness - 1.0f) > 0.005f || gf_abs(g_contrast - 1.0f) > 0.005f || gf_abs(g_gamma - 1.0f) > 0.005f || gf_abs(g_saturation - 1.0f) > 0.005f) && is_recv_role(pr->role)) sync_prog_shadow(pr);
 }
 
+static void live_cam_from_mvp(int role, const float val[16]) {
+    if (!g_sh_fix_cam || !g_cam_valid || g_lcam_ok || role != ROLE_WORLD) return;
+    struct CamBasis cb;
+    if (!extract_cam(val, &cb)) return;
+    if (gf_abs(cb.r[2]) > 0.03f) return;
+    if (gf_abs(cb.fx - g_cam.fx) > g_cam.fx * 0.02f ||
+        gf_abs(cb.fy - g_cam.fy) > g_cam.fy * 0.02f) return;
+    float e0 = val[12] / cb.fx, e1 = val[13] / cb.fy, e2 = val[15];
+    float ox = cb.r[0] * e0 + cb.u[0] * e1 + cb.f[0] * e2;
+    float oy = cb.r[1] * e0 + cb.u[1] * e1 + cb.f[1] * e2;
+    float oz = cb.r[2] * e0 + cb.u[2] * e1 + cb.f[2] * e2;
+    for (int i = 0; i < g_lcand_cnt; i++) {
+        if (cam_rot_diff(&cb, &g_lcand[i].cb) > 0.0015f) continue;
+        float dx = ox - g_lcand[i].org[0];
+        float dy = oy - g_lcand[i].org[1];
+        float dz = oz - g_lcand[i].org[2];
+        if (dx * dx + dy * dy + dz * dz >= 22500.0f) {
+            float dr = cam_rot_diff(&cb, &g_cam);
+            g_cam = cb;
+            g_lcam_ok = 1;
+            if (dr > 0.005f && g_live_cam_logs < 16) {
+                g_live_cam_logs++;
+                char lm[160];
+                snprintf(lm, sizeof(lm), "live-cam(pair) f=%u dr=%.4f d=%.1f",
+                         g_frame_id, dr, gf_sqrt(dx * dx + dy * dy + dz * dz));
+                glog(lm);
+            }
+            return;
+        }
+    }
+    if (g_lcand_cnt < 16) {
+        int dup = 0;
+        for (int i = 0; i < g_lcand_cnt; i++) {
+            if (cam_rot_diff(&cb, &g_lcand[i].cb) <= 0.0015f) {
+                float dx = ox - g_lcand[i].org[0];
+                float dy = oy - g_lcand[i].org[1];
+                float dz = oz - g_lcand[i].org[2];
+                if (dx * dx + dy * dy + dz * dz < 25.0f) { dup = 1; break; }
+            }
+        }
+        if (!dup) {
+            g_lcand[g_lcand_cnt].cb = cb;
+            g_lcand[g_lcand_cnt].org[0] = ox;
+            g_lcand[g_lcand_cnt].org[1] = oy;
+            g_lcand[g_lcand_cnt].org[2] = oz;
+            g_lcand_cnt++;
+        }
+    }
+}
+
 static void hook_UniformMatrix4fv(GLint loc, GLsizei count, GLboolean trans, const GLfloat *val) {
     C_ORIG(UniformMatrix4fv, loc, count, trans, val);
     if (!g_cfg_enabled || g_in_sh_pass || !g_cur_prog || !val || count != 1 || trans) return;
@@ -2803,7 +2885,7 @@ static void hook_UniformMatrix4fv(GLint loc, GLsizei count, GLboolean trans, con
         struct CamBasis tmp;
         if (g_vp_w >= 400 && g_vp_h >= 240 && g_vp_w * 4 >= g_max_vp_w * 3) {
             if (extract_cam(val, &tmp)) {
-                g_cam = tmp;
+                if (!g_lcam_ok) g_cam = tmp;
                 g_cam_valid = 1;
                 g_st_sky++;
                 if (!g_sky_ord) g_sky_ord = g_world_seen ? 2 : 1;
@@ -2856,6 +2938,7 @@ static void hook_UniformMatrix4fv(GLint loc, GLsizei count, GLboolean trans, con
     if (pr->loc_rt_fx >= 0) glUniform4f(pr->loc_rt_fx, g_gi_str, g_scat_str, g_grade_str, g_sh_lift);
     if (pr->loc_refl_fx >= 0) glUniform4f(pr->loc_refl_fx, g_spec_str, g_spec_gloss, g_fres_str, g_ice_grade);
     if (pr->loc_color_fx >= 0) glUniform4f(pr->loc_color_fx, g_brightness, g_contrast, g_gamma, g_saturation);
+    if (pr->role == ROLE_WORLD && pr->is_persp) live_cam_from_mvp(pr->role, val);
     if (pr->loc_cam_f >= 0 || pr->loc_cam_r >= 0 || pr->loc_cam_u >= 0) {
         if (g_cam_valid && gf_abs(g_cam.fx) > 1e-4f && gf_abs(g_cam.fy) > 1e-4f) {
             float inv_fx = 1.0f / g_cam.fx;
@@ -3432,7 +3515,7 @@ static void mb_apply_pass(void) {
     float dfz = g_cam.f[2] - g_mb_prev_cam.f[2];
     g_mb_prev_cam = g_cam;
 
-    if (fdot < 0.75f || gf_abs(g_cam.fx) < 1e-4f || gf_abs(g_cam.fy) < 1e-4f) return;
+    if (fdot < 0.50f || gf_abs(g_cam.fx) < 1e-4f || gf_abs(g_cam.fy) < 1e-4f) return;
 
     float vx = -(dfx * g_cam.r[0] + dfy * g_cam.r[1] + dfz * g_cam.r[2]) * g_cam.fx * 0.5f * g_mb_str;
     float vy = -(dfx * g_cam.u[0] + dfy * g_cam.u[1] + dfz * g_cam.u[2]) * g_cam.fy * 0.5f * g_mb_str;
@@ -3486,8 +3569,13 @@ static void mb_apply_pass(void) {
     glGetVertexAttribPointerv(0, GL_VERTEX_ATTRIB_ARRAY_POINTER, &sv_a0_ptr);
 
     if (mb_init_gl()) {
-        int w = g_max_vp_w, h = g_max_vp_h;
-        if (sv_fbo != 0) glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        int use_3d = (g_last_3d_f == g_frame_id && g_last_3d_vp[2] >= 400 && g_last_3d_vp[3] >= 240);
+        GLint target_fbo = use_3d ? g_last_3d_fbo : sv_fbo;
+        int vx0 = use_3d ? g_last_3d_vp[0] : 0;
+        int vy0 = use_3d ? g_last_3d_vp[1] : 0;
+        int w = use_3d ? g_last_3d_vp[2] : g_max_vp_w;
+        int h = use_3d ? g_last_3d_vp[3] : g_max_vp_h;
+        if (sv_fbo != target_fbo) glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)target_fbo);
         if (!g_mb_tex) glGenTextures(1, &g_mb_tex);
         C_ORIG(ActiveTexture, GL_TEXTURE0);
         C_ORIG(BindTexture, GL_TEXTURE_2D, g_mb_tex);
@@ -3497,22 +3585,29 @@ static void mb_apply_pass(void) {
             C_ORIG(TexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             C_ORIG(TexParameteri, GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             C_ORIG(TexParameteri, GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 0, 0, w, h, 0);
+            glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, vx0, vy0, w, h, 0);
             GLenum err = glGetError();
             g_mb_w = w; g_mb_h = h;
             g_mb_alloc_cnt++;
             if (g_mb_alloc_cnt <= 3) {
-                char msg[128];
-                snprintf(msg, sizeof(msg), "mb-alloc %dx%d err=0x%x", w, h, (unsigned)err);
+                char msg[160];
+                snprintf(msg, sizeof(msg), "mb-alloc %dx%d@(%d,%d) fbo=%d err=0x%x", w, h, vx0, vy0, (int)target_fbo, (unsigned)err);
                 glog(msg);
             }
             if (err != GL_NO_ERROR) g_mb_broken = 1;
         } else {
-            glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+            glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, vx0, vy0, w, h);
         }
 
         if (!g_mb_broken) {
-            SYS_C(Viewport, 0, 0, w, h);
+            if (g_mb_trig_logs < 6) {
+                g_mb_trig_logs++;
+                char tm[180];
+                snprintf(tm, sizeof(tm), "mb-trig f=%u why=%d r=%d cnt=%d v=(%.4f,%.4f) rad=%.4f vp=(%d,%d,%d,%d) fbo=%d",
+                         g_frame_id, g_mb_trig_why, g_mb_trig_r, g_mb_trig_cnt, vx, vy, rad, vx0, vy0, w, h, (int)target_fbo);
+                glog(tm);
+            }
+            SYS_C(Viewport, vx0, vy0, w, h);
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
             C_ORIG(DepthMask, GL_FALSE);
             C_ORIG(Disable, GL_DEPTH_TEST);
@@ -3540,7 +3635,8 @@ static void mb_apply_pass(void) {
     else C_ORIG(DisableVertexAttribArray, 0);
     C_ORIG(BindBuffer, GL_ARRAY_BUFFER, (GLuint)sv_vbo);
     C_ORIG(UseProgram, (GLuint)sv_prog);
-    if (sv_fbo != 0) glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)sv_fbo);
+    if (sv_fbo != (g_last_3d_f == g_frame_id && g_last_3d_vp[2] >= 400 && g_last_3d_vp[3] >= 240 ? g_last_3d_fbo : sv_fbo))
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)sv_fbo);
     SYS_C(Viewport, sv_vp[0], sv_vp[1], sv_vp[2], sv_vp[3]);
     glColorMask(sv_cm[0], sv_cm[1], sv_cm[2], sv_cm[3]);
     C_ORIG(DepthMask, sv_dm);
@@ -4407,14 +4503,104 @@ static void tsway_restore_after_draw(void) {
     }
 }
 
+static void mb_try_before_hud(GLsizei count) {
+    if (!g_cfg_enabled || g_in_sh_pass || !g_cur_prog) return;
+    struct ProgRec *pr = prog_slot(g_cur_prog);
+    if (!pr) return;
+    if (pr->role == ROLE_WORLD && pr->is_persp) {
+        ensure_vp();
+        if (g_vp_w >= 400 && g_vp_h >= 240 && g_vp_w * 4 >= g_max_vp_w * 3 && g_vp_h * 4 >= g_max_vp_h * 3) {
+            g_3d_world_draws++;
+            if (g_last_3d_f != g_frame_id) {
+                g_last_3d_f = g_frame_id;
+                glGetIntegerv(GL_FRAMEBUFFER_BINDING, &g_last_3d_fbo);
+                glGetIntegerv(GL_VIEWPORT, g_last_3d_vp);
+            }
+        }
+        return;
+    }
+    if (g_mb_str <= 0.005f || g_3d_world_draws < 12 || g_last_3d_f != g_frame_id || g_mb_last_f == g_frame_id) return;
+    g_mb_dbg_r = pr->role;
+    g_mb_dbg_p = pr->is_persp;
+    g_mb_dbg_h = pr->has_mvp;
+    g_mb_dbg_m = pr->loc_mvp;
+    ensure_vp();
+    if (g_vp_w < 400 || g_vp_h < 240) return;
+    int why = 0;
+    if (pr->has_mvp && !pr->is_persp) why = 1;
+    else if (pr->loc_mvp < 0) why = 2;
+    if (!why) return;
+    g_mb_trig_why = why;
+    g_mb_trig_r = pr->role;
+    g_mb_trig_cnt = (int)count;
+    if (!g_mb_seen_logged) {
+        g_mb_seen_logged = 1;
+        char hm[160];
+        snprintf(hm, sizeof(hm), "mb-hooked f=%u why=%d r=%d p=%d h=%d m=%d 3dw=%d vp=%dx%d",
+                 g_frame_id, why, pr->role, pr->is_persp, pr->has_mvp, pr->loc_mvp, g_3d_world_draws, g_vp_w, g_vp_h);
+        glog(hm);
+    }
+    mb_apply_pass();
+}
+
+static void live_cam_sync_draw(int rec_idx) {
+    if (!g_sh_fix_cam || !g_cfg_enabled || g_in_sh_pass || !g_cam_valid || g_lcam_ok) return;
+    if (rec_idx < 0 || rec_idx >= g_rec_cnt) return;
+    struct DrawRec *r = &g_rec[rec_idx];
+    if (!r->valid || r->role != ROLE_WORLD || !r->has_mvp || !is_persp_mat(r->mvp)) return;
+    if (find_wref_id(r) < 0) return;
+    struct CamBasis cb;
+    if (!extract_cam(r->mvp, &cb)) return;
+    if (gf_abs(cb.r[2]) > 0.03f) return;
+    if (gf_abs(cb.fx - g_cam.fx) > g_cam.fx * 0.02f ||
+        gf_abs(cb.fy - g_cam.fy) > g_cam.fy * 0.02f) return;
+    float dr = cam_rot_diff(&cb, &g_cam);
+    g_cam = cb;
+    g_lcam_ok = 1;
+    if (dr <= 0.0005f) return;
+    build_camrel_ex(&cb, r->mvp, r->camrel);
+    r->camrel_org[0] = r->camrel[12];
+    r->camrel_org[1] = r->camrel[13];
+    r->camrel_org[2] = r->camrel[14];
+    struct ProgRec *pr = g_cur_prog ? prog_slot(g_cur_prog) : NULL;
+    if (pr && pr->is_persp) {
+        float inv_fx = 1.0f / g_cam.fx, inv_fy = 1.0f / g_cam.fy;
+        if (pr->loc_cam_f >= 0) C_ORIG(Uniform3f, pr->loc_cam_f, g_cam.f[0], g_cam.f[1], g_cam.f[2]);
+        if (pr->loc_cam_r >= 0) C_ORIG(Uniform3f, pr->loc_cam_r, g_cam.r[0] * inv_fx, g_cam.r[1] * inv_fx, g_cam.r[2] * inv_fx);
+        if (pr->loc_cam_u >= 0) C_ORIG(Uniform3f, pr->loc_cam_u, g_cam.u[0] * inv_fy, g_cam.u[1] * inv_fy, g_cam.u[2] * inv_fy);
+        if (pr->loc_to_sh >= 0) {
+            build_to_shadow(r->mvp, pr->last_to_sh, 1);
+            C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
+        }
+        if (pr->loc_to_sh_far >= 0 && g_sh_far_on && g_sh_far_ready) {
+            float to_sh_far[16];
+            build_to_shadow_far(r->mvp, to_sh_far, 1);
+            C_ORIG(UniformMatrix4fv, pr->loc_to_sh_far, 1, GL_FALSE, to_sh_far);
+        }
+    }
+    if (dr > 0.005f && g_live_cam_logs < 16) {
+        g_live_cam_logs++;
+        char lm[160];
+        snprintf(lm, sizeof(lm), "live-cam(wref) f=%u dr=%.4f cnt=%d rec=%d",
+                 g_frame_id, dr, (int)r->count, rec_idx);
+        glog(lm);
+    }
+}
+
 static void hook_DrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) {
+    mb_try_before_hud(count);
+    int sv_rc = g_rec_cnt;
     record_draw(1, mode, count, type, 0, indices);
+    if (g_rec_cnt > sv_rc) live_cam_sync_draw(g_rec_cnt - 1);
     int swayed = tsway_apply_before_draw(mode, count, (unsigned long)indices);
     C_ORIG(DrawElements, mode, count, type, indices);
     if (swayed) tsway_restore_after_draw();
 }
 static void hook_DrawArrays(GLenum mode, GLint first, GLsizei count) {
+    mb_try_before_hud(count);
+    int sv_rc = g_rec_cnt;
     record_draw(0, mode, count, 0, first, NULL);
+    if (g_rec_cnt > sv_rc) live_cam_sync_draw(g_rec_cnt - 1);
     int swayed = tsway_apply_before_draw(mode, count, (unsigned long)first);
     C_ORIG(DrawArrays, mode, first, count);
     if (swayed) tsway_restore_after_draw();
