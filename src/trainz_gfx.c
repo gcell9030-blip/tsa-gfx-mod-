@@ -134,16 +134,16 @@ static int g_sh_cast_skin = 1;
 static int g_sh_cast_alpha = 1;
 static float g_sh_poly_f = 2.0f;
 static float g_sh_poly_u = 4.0f;
-static float g_sh_bias_scale = 1.45f;
+static float g_sh_bias_scale = 1.60f;
 static int g_sh_size = 2048;
-static float g_sh_range = 65.0f;
+static float g_sh_range = 75.0f;
 static float g_sh_depth = 260.0f;
-static float g_sh_str = 0.72f;
-static float g_sh_bias = 0.0005f;
+static float g_sh_str = 0.58f;
+static float g_sh_bias = 0.0006f;
 static int g_sh_far_on = 1;
 static int g_sh_far_size = 1024;
-static float g_sh_far_range = 1200.0f;
-static float g_sh_far_depth = 1800.0f;
+static float g_sh_far_range = 850.0f;
+static float g_sh_far_depth = 1400.0f;
 static float g_sh_far_focus = 0.66f;
 
 #define ANC_CAP 32
@@ -311,6 +311,8 @@ static GLuint g_sh_far_rb = 0;
 static int g_sh_far_ready = 0;
 static int g_sh_far_dirty = 1;
 static uint32_t g_sh_far_last_f = 0;
+static float g_sh_far_ren_center[3];
+static float g_sh_far_ren_lmat[16];
 static GLuint g_dp_prog = 0;
 static GLint g_dp_loc_mvp = -1;
 static int g_sh_init_tried = 0;
@@ -487,7 +489,8 @@ static void build_to_shadow(const float mvp[16], float out[16], int use_dp) {
     build_to_shadow_ex(mvp, out, use_dp, g_sh_center, g_light_mat);
 }
 static void build_to_shadow_far(const float mvp[16], float out[16], int use_dp) {
-    build_to_shadow_ex(mvp, out, use_dp, g_sh_center_far, g_light_mat_far);
+    if (g_sh_far_ready) build_to_shadow_ex(mvp, out, use_dp, g_sh_far_ren_center, g_sh_far_ren_lmat);
+    else build_to_shadow_ex(mvp, out, use_dp, g_sh_center_far, g_light_mat_far);
 }
 static void to_shadow_to_lmvp(const float ts[16], float lmvp[16]) {
     for (int c = 0; c < 4; c++) {
@@ -567,7 +570,7 @@ static void load_cfg(void) {
     build_light_mat();
     char msg[240];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.8-st7 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.8-st8 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sun_dir[0], g_sun_dir[1], g_sun_dir[2]);
     glog(msg);
@@ -860,14 +863,14 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "  GFX_HP vec3 dpx = dFdx(sp);\n"
         "  GFX_HP vec3 dpy = dFdy(sp);\n"
         "  GFX_HP float det = dpx.x * dpy.y - dpx.y * dpy.x;\n"
-        "  if (abs(det) > 1e-10) {\n"
+        "  if (abs(det) > 1e-12) {\n"
         "    GFX_HP float inv = 1.0 / det;\n"
         "    dzN = clamp(vec2(dpy.y * dpx.z - dpx.y * dpy.z, -dpy.x * dpx.z + dpx.x * dpy.z) * inv, vec2(-6.0), vec2(6.0));\n"
         "  }\n"
         "  GFX_HP vec3 dpxF = dFdx(spF);\n"
         "  GFX_HP vec3 dpyF = dFdy(spF);\n"
         "  GFX_HP float detF = dpxF.x * dpyF.y - dpxF.y * dpyF.x;\n"
-        "  if (abs(detF) > 1e-10) {\n"
+        "  if (abs(detF) > 1e-12) {\n"
         "    GFX_HP float invF = 1.0 / detF;\n"
         "    dzF = clamp(vec2(dpyF.y * dpxF.z - dpxF.y * dpyF.z, -dpyF.x * dpxF.z + dpxF.x * dpyF.z) * invF, vec2(-6.0), vec2(6.0));\n"
         "  }\n"
@@ -876,10 +879,10 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "  GFX_HP float litF = 1.0;\n"
         "  GFX_HP float wF = 0.0;\n"
         "  if (uGfxShadowFarOn > 0.5 && spF.x > 0.004 && spF.x < 0.996 && spF.y > 0.004 && spF.y < 0.996 && spF.z > 0.001 && spF.z < 0.999) {\n"
-        "    GFX_HP float sBF = clamp((abs(dzF.x) + abs(dzF.y)) * uGfxTexelFar * 1.55, 0.0, 0.0120);\n"
+        "    GFX_HP float sBF = clamp((abs(dzF.x) + abs(dzF.y)) * uGfxTexelFar * 2.40, 0.0, 0.0300);\n"
         "    GFX_HP vec2 dzFt = clamp(dzF, vec2(-2.5), vec2(2.5));\n"
         "    GFX_HP float rDF = spF.z - (uGfxBiasFar + sBF);\n"
-        "    GFX_HP float oF = uGfxTexelFar * 0.55;\n"
+        "    GFX_HP float oF = uGfxTexelFar * 0.75;\n"
         "    litF = gfxTapS(uGfxShadowMapFar, spF.xy, rDF) * 0.52\n"
         "      + (gfxTapS(uGfxShadowMapFar, spF.xy + vec2(oF, oF), rDF + clamp(dot(vec2(oF, oF), dzFt), -0.0022, 0.0022))\n"
         "       + gfxTapS(uGfxShadowMapFar, spF.xy + vec2(-oF, oF), rDF + clamp(dot(vec2(-oF, oF), dzFt), -0.0022, 0.0022))\n"
@@ -891,7 +894,7 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "  }\n"
         "  GFX_HP float farOut = mix(1.0, litF, wF);\n"
         "  if (sp.x <= 0.004 || sp.x >= 0.996 || sp.y <= 0.004 || sp.y >= 0.996 || sp.z <= 0.001 || sp.z >= 0.999) return farOut;\n"
-        "  GFX_HP float sBN = clamp((abs(dzN.x) + abs(dzN.y)) * uGfxTexel * 1.50, 0.0, 0.0065);\n"
+        "  GFX_HP float sBN = clamp((abs(dzN.x) + abs(dzN.y)) * uGfxTexel * 2.10, 0.0, 0.0120);\n"
         "  GFX_HP vec2 dzNt = clamp(dzN, vec2(-2.2), vec2(2.2));\n"
         "  GFX_HP float rDN = sp.z - (uGfxBias + sBN);\n"
         "  GFX_HP float oN = uGfxTexel * 0.38;\n"
@@ -1284,12 +1287,15 @@ static float eff_sh_bias_ex(float range, float depth, int sz_px, float scale_mul
     }
     float tan_th = gf_clamp(r / sz, 0.0f, 4.5f);
     float texel_w = (2.0f * range) / (float)(sz_px > 0 ? sz_px : 1024);
-    float slope_m = texel_w * (0.40f + 0.22f * tan_th);
-    float pad_m = g_sh_bias * 40.0f;
+    int is_far = (range > 150.0f);
+    float slope_m = is_far ? texel_w * (1.20f + 0.85f * tan_th)
+                           : texel_w * (0.65f + 0.40f * tan_th);
+    float pad_m = is_far ? g_sh_bias * 120.0f : g_sh_bias * 40.0f;
     float dep = (depth > 1.0f) ? depth : 220.0f;
     float bscale = gf_clamp(g_sh_bias_scale, 0.05f, 4.0f) * scale_mul;
-    float cap = (range > 150.0f) ? 0.015f : 0.008f;
-    return gf_clamp(((slope_m + pad_m) * bscale) / dep, 0.00018f, cap);
+    float cap = is_far ? 0.035f : 0.012f;
+    float min_b = is_far ? 0.0018f : 0.00040f;
+    return gf_clamp(((slope_m + pad_m) * bscale) / dep, min_b, cap);
 }
 static float eff_sh_bias(void) {
     return eff_sh_bias_ex(g_sh_range, g_sh_depth, g_sh_size, 1.0f);
@@ -1527,12 +1533,14 @@ static void run_shadow_pass(void) {
     C_ORIG(DisableVertexAttribArray, 1);
 
     if (g_sh_far_on && g_sh_far_fbo) {
-        int do_far = (!g_sh_far_ready || g_sh_far_dirty || (g_frame_id - g_sh_far_last_f) >= 4);
+        int do_far = (!g_sh_far_ready || g_sh_far_dirty || (g_frame_id - g_sh_far_last_f) >= 2);
         if (do_far) {
             glBindFramebuffer(GL_FRAMEBUFFER, g_sh_far_fbo);
             C_ORIG(Viewport, 0, 0, g_sh_far_size, g_sh_far_size);
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
             if (draw_shadow_records(g_sh_center_far, g_light_mat_far, NULL, NULL, NULL) > 0) {
+                memcpy(g_sh_far_ren_center, g_sh_center_far, sizeof(g_sh_far_ren_center));
+                memcpy(g_sh_far_ren_lmat, g_light_mat_far, sizeof(g_sh_far_ren_lmat));
                 g_sh_far_ready = 1;
                 g_sh_far_dirty = 0;
                 g_sh_far_last_f = g_frame_id;
@@ -2447,10 +2455,10 @@ static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
         if (g_sh_dp_on && dp_chg && pr->loc_to_sh_far >= 0 && g_sh_far_on && g_sh_far_ready) {
             float cr_f[16], ts_f[16];
             memcpy(cr_f, camrel, sizeof(cr_f));
-            cr_f[12] += g_sh_dp[0] - g_sh_center_far[0];
-            cr_f[13] += g_sh_dp[1] - g_sh_center_far[1];
-            cr_f[14] += g_sh_dp[2] - g_sh_center_far[2];
-            mat4_mul(ts_f, g_light_mat_far, cr_f);
+            cr_f[12] += g_sh_dp[0] - g_sh_far_ren_center[0];
+            cr_f[13] += g_sh_dp[1] - g_sh_far_ren_center[1];
+            cr_f[14] += g_sh_dp[2] - g_sh_far_ren_center[2];
+            mat4_mul(ts_f, g_sh_far_ren_lmat, cr_f);
             C_ORIG(UniformMatrix4fv, pr->loc_to_sh_far, 1, GL_FALSE, ts_f);
         }
     }
