@@ -220,6 +220,39 @@ static uint32_t g_st_sk_ortho = 0;
 static uint32_t g_st_sk_role = 0;
 static uint32_t g_st_inv_bd = 0;
 static uint32_t g_st_inv_del = 0;
+static uint32_t g_st_clr = 0;
+static uint32_t g_st_clr_nod = 0;
+static uint32_t g_st_draws = 0;
+static uint32_t g_st_sk_vp = 0;
+static uint32_t g_st_sk_pos = 0;
+static uint32_t g_st_sk_dmask = 0;
+static uint32_t g_st_rec_ok = 0;
+static uint32_t g_st_sky_skip = 0;
+static int g_world_logged = 0;
+static int g_last_sky_w = 0;
+static int g_state_synced = 0;
+
+static void ensure_vp(void) {
+    if (g_vp_w <= 0 || g_vp_h <= 0) {
+        GLint vp[4] = {0, 0, 0, 0};
+        glGetIntegerv(GL_VIEWPORT, vp);
+        if (vp[2] > 0 && vp[3] > 0) {
+            g_vp_x = vp[0]; g_vp_y = vp[1];
+            g_vp_w = vp[2]; g_vp_h = vp[3];
+            if (g_vp_w > g_max_vp_w) g_max_vp_w = g_vp_w;
+            if (g_vp_h > g_max_vp_h) g_max_vp_h = g_vp_h;
+        }
+    }
+}
+
+static void sync_gl_state_once(void) {
+    if (g_state_synced) return;
+    g_state_synced = 1;
+    g_blend = glIsEnabled(GL_BLEND) ? 1 : 0;
+    GLboolean dm = GL_TRUE;
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &dm);
+    g_depth_mask = dm ? 1 : 0;
+}
 
 static float gf_abs(float x) { return x < 0.0f ? -x : x; }
 static float gf_clamp(float x, float a, float b) { return x < a ? a : (x > b ? b : x); }
@@ -375,7 +408,7 @@ static void load_cfg(void) {
     build_light_mat();
     char msg[192];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2 mode=%d sz=%d rng=%.0f dep=%.0f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.1 mode=%d sz=%d rng=%.0f dep=%.0f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_depth, g_sh_str, g_sh_bias,
              g_sun_dir[0], g_sun_dir[1], g_sun_dir[2]);
     glog(msg);
@@ -1109,22 +1142,43 @@ static void hook_UniformMatrix4fv(GLint loc, GLsizei count, GLboolean trans, con
     pr->has_mvp = 1;
     pr->is_persp = is_persp_mat(val);
     if (pr->role == ROLE_SKY) {
-        if (extract_cam(val, &g_cam)) {
-            g_cam_valid = 1;
-            g_st_sky++;
-            if (!g_cam_logged) {
-                g_cam_logged = 1;
-                char msg[240];
-                snprintf(msg, sizeof(msg),
-                         "sky cam r=(%.2f,%.2f,%.2f) u=(%.2f,%.2f,%.2f) f=(%.2f,%.2f,%.2f) fx=%.2f fy=%.2f lf=%.2f",
-                         g_cam.r[0], g_cam.r[1], g_cam.r[2],
-                         g_cam.u[0], g_cam.u[1], g_cam.u[2],
-                         g_cam.f[0], g_cam.f[1], g_cam.f[2],
-                         g_cam.fx, g_cam.fy, g_cam.lf);
-                glog(msg);
+        ensure_vp();
+        struct CamBasis tmp;
+        if (g_vp_w >= 400 && g_vp_h >= 240 && g_vp_w * 4 >= g_max_vp_w * 3) {
+            if (extract_cam(val, &tmp)) {
+                g_cam = tmp;
+                g_cam_valid = 1;
+                g_st_sky++;
+                if (g_st_sky == 1 || g_st_sky == 30 || g_st_sky == 180 ||
+                    (g_cam_logged < 4 && g_vp_w != g_last_sky_w)) {
+                    g_cam_logged++;
+                    g_last_sky_w = g_vp_w;
+                    char msg[320];
+                    snprintf(msg, sizeof(msg),
+                             "sky#%u vp=%dx%d r=(%.2f,%.2f,%.2f) u=(%.2f,%.2f,%.2f) f=(%.2f,%.2f,%.2f) fx=%.2f fy=%.2f t=(%.2f,%.2f,%.2f,%.2f)",
+                             g_st_sky, g_vp_w, g_vp_h,
+                             g_cam.r[0], g_cam.r[1], g_cam.r[2],
+                             g_cam.u[0], g_cam.u[1], g_cam.u[2],
+                             g_cam.f[0], g_cam.f[1], g_cam.f[2],
+                             g_cam.fx, g_cam.fy, val[12], val[13], val[14], val[15]);
+                    glog(msg);
+                }
             }
+        } else {
+            g_st_sky_skip++;
         }
     } else if (g_shadow_mode > 0 && is_recv_role(pr->role)) {
+        if (!g_world_logged && pr->role == ROLE_WORLD && pr->is_persp) {
+            g_world_logged = 1;
+            ensure_vp();
+            char msg[260];
+            snprintf(msg, sizeof(msg),
+                     "wmvp vp=%dx%d r0=(%.2f,%.2f,%.2f,%.2f) r3=(%.2f,%.2f,%.2f,%.2f)",
+                     g_vp_w, g_vp_h,
+                     val[0], val[4], val[8], val[12],
+                     val[3], val[7], val[11], val[15]);
+            glog(msg);
+        }
         int on = (g_sh_ready && g_cam_valid && pr->is_persp);
         if (pr->loc_sh_on >= 0) C_ORIG(Uniform1f, pr->loc_sh_on, on ? 1.0f : 0.0f);
         if (g_cam_valid && pr->is_persp && pr->loc_to_sh >= 0) {
@@ -1238,27 +1292,58 @@ static void hook_DepthMask(GLboolean flag) {
     if (!g_in_sh_pass) g_depth_mask = flag ? 1 : 0;
 }
 static void hook_Clear(GLbitfield mask) {
-    if (g_cfg_enabled && g_shadow_mode > 0 && !g_in_sh_pass &&
-        (mask & GL_DEPTH_BUFFER_BIT) && g_cam_valid && g_rec_cnt >= 3 &&
-        g_vp_w >= 400 && g_vp_h >= 240 && g_vp_w * 4 >= g_max_vp_w * 3) {
-        run_shadow_pass();
+    if (g_cfg_enabled && g_shadow_mode > 0 && !g_in_sh_pass) {
+        ensure_vp();
+        sync_gl_state_once();
+        g_st_clr++;
+        if (!(mask & GL_DEPTH_BUFFER_BIT)) g_st_clr_nod++;
+        if (g_st_clr == 5 || g_st_clr == 30 || g_st_clr == 120 || g_st_clr == 300) {
+            char msg[320];
+            snprintf(msg, sizeof(msg),
+                     "hb clr=%u nod=%u drw=%u sky=%u(sk=%u) cam=%d rec=%d ok=%u vp=%dx%d max=%dx%d bl=%d dm=%d mk=0x%x sk(vp=%u rl=%u or=%u bl=%u dm=%u ps=%u nv=%u ne=%u) rdy=%d",
+                     g_st_clr, g_st_clr_nod, g_st_draws, g_st_sky, g_st_sky_skip,
+                     g_cam_valid, g_rec_cnt, g_st_rec_ok, g_vp_w, g_vp_h, g_max_vp_w, g_max_vp_h,
+                     g_blend, g_depth_mask, (unsigned)mask,
+                     g_st_sk_vp, g_st_sk_role, g_st_sk_ortho, g_st_sk_blend, g_st_sk_dmask,
+                     g_st_sk_pos, g_st_sk_novbo, g_st_sk_noebo, g_sh_ready);
+            glog(msg);
+        }
+        if ((mask & GL_DEPTH_BUFFER_BIT) && g_cam_valid && g_rec_cnt >= 3 &&
+            g_vp_w >= 400 && g_vp_h >= 240 && g_vp_w * 4 >= g_max_vp_w * 3) {
+            run_shadow_pass();
+        }
     }
     C_ORIG(Clear, mask);
 }
 
 static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
                         GLint first, const void *indices) {
-    if (!g_cfg_enabled || g_shadow_mode <= 0 || g_in_sh_pass || !g_cam_valid) return;
-    if (count < 3 || g_vp_w < 400 || g_vp_h < 240 || !g_cur_prog) return;
-    if (g_blend || !g_depth_mask) { g_st_sk_blend++; return; }
+    if (!g_cfg_enabled || g_shadow_mode <= 0 || g_in_sh_pass) return;
+    g_st_draws++;
+    ensure_vp();
+    sync_gl_state_once();
+    if (g_st_clr == 0 && (g_st_draws == 500 || g_st_draws == 5000)) {
+        char msg[260];
+        snprintf(msg, sizeof(msg),
+                 "hb-noclr drw=%u sky=%u(sk=%u) cam=%d rec=%d vp=%dx%d bl=%d dm=%d role=%d",
+                 g_st_draws, g_st_sky, g_st_sky_skip, g_cam_valid, g_rec_cnt,
+                 g_vp_w, g_vp_h, g_blend, g_depth_mask,
+                 g_cur_prog ? prog_slot(g_cur_prog)->role : -1);
+        glog(msg);
+    }
+    if (!g_cam_valid || !g_cur_prog || count < 3) return;
+    if (g_vp_w < 400 || g_vp_h < 240) { g_st_sk_vp++; return; }
+    if (g_blend) { g_st_sk_blend++; return; }
+    if (!g_depth_mask) { g_st_sk_dmask++; return; }
     struct ProgRec *pr = prog_slot(g_cur_prog);
     if (pr->role != ROLE_WORLD) { g_st_sk_role++; return; }
     if (!pr->has_mvp || !pr->is_persp) { g_st_sk_ortho++; return; }
-    if (pr->loc_pos < 0 || pr->loc_pos >= MAX_ATTR) return;
+    if (pr->loc_pos < 0 || pr->loc_pos >= MAX_ATTR) { g_st_sk_pos++; return; }
     struct AttrState *a = &g_attr[pr->loc_pos];
     if (!a->enabled || a->vbo == 0 || a->size < 3) { g_st_sk_novbo++; return; }
     if (indexed && g_cur_ebo == 0) { g_st_sk_noebo++; return; }
     if (g_rec_cnt >= REC_CAP) return;
+    g_st_rec_ok++;
 
     struct DrawRec *r = &g_rec[g_rec_cnt++];
     r->valid = 1;
@@ -1423,12 +1508,20 @@ static int try_install(int wait_modern) {
     }
     if (tot > 0) {
         g_installed = 1;
-        char msg[192];
+        char miss[128];
+        size_t mp = 0;
+        miss[0] = '\0';
+        for (size_t k = 0; k < nh; k++) {
+            if (*hs[k].orig == NULL && mp + strlen(hs[k].sym) + 2 < sizeof(miss)) {
+                mp += (size_t)snprintf(miss + mp, sizeof(miss) - mp, "%s ", hs[k].sym);
+            }
+        }
+        char msg[320];
         snprintf(msg, sizeof(msg),
-                 "installed %d/%u GOT hooks (modern=%d dump=%d clear=%d m4=%d vp=%d bd=%d)",
+                 "installed %d/%u GOT hooks (modern=%d dump=%d clear=%d m4=%d vp=%d bd=%d) miss=[%s]",
                  tot, (unsigned)nh, g_modern.found, g_cfg_dump,
                  g_orig_Clear != NULL, g_orig_UniformMatrix4fv != NULL,
-                 g_orig_VertexAttribPointer != NULL, g_orig_BindBuffer != NULL);
+                 g_orig_VertexAttribPointer != NULL, g_orig_BindBuffer != NULL, miss);
         glog(msg);
     }
     return g_installed;
