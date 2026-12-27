@@ -529,7 +529,7 @@ static void load_cfg(void) {
     build_light_mat();
     char msg[240];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.8-st2 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.8-st3 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sun_dir[0], g_sun_dir[1], g_sun_dir[2]);
     glog(msg);
@@ -746,7 +746,7 @@ static char *inject_vs_shadow(const char *name, const char *src, size_t len) {
 
 static char *prepend_fs_deriv_ext(char *code) {
     if (!code) return NULL;
-    if (strstr(code, "GL_OES_standard_derivatives")) return code;
+    if (strstr(code, "#extension GL_OES_standard_derivatives")) return code;
     const char *ext =
         "#ifdef GL_OES_standard_derivatives\n"
         "#extension GL_OES_standard_derivatives : enable\n"
