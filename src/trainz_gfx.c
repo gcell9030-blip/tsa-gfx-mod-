@@ -174,6 +174,7 @@ static int g_sh_exact_prev = 1;
 static int g_sh_fix_cam = 1;
 static float g_mb_str = 0.45f;
 static float g_mb_rad = 0.35f;
+static uint32_t g_mb_last_f = 0;
 static float g_spec_str = 0.00f;
 static float g_spec_gloss = 0.55f;
 static float g_fres_str = 0.00f;
@@ -3390,7 +3391,6 @@ static GLuint g_mb_prog = 0, g_mb_tex = 0, g_mb_vbo = 0;
 static GLint g_mb_loc_tex = -1, g_mb_loc_vel = -1, g_mb_loc_rad = -1;
 static int g_mb_w = 0, g_mb_h = 0, g_mb_broken = 0, g_mb_has_prev = 0;
 static int g_mb_alloc_cnt = 0;
-static uint32_t g_mb_last_f = 0;
 static struct CamBasis g_mb_prev_cam;
 
 static int mb_init_gl(void) {
