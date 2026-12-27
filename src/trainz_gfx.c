@@ -105,6 +105,7 @@ static int g_cfg_enabled = 1;
 static int g_cfg_dump = 0;
 static int g_cfg_log = 1;
 static int g_shadow_mode = 1;
+static int g_sh_skip_blend = 0;
 static int g_sh_size = 1024;
 static float g_sh_range = 65.0f;
 static float g_sh_depth = 140.0f;
@@ -231,6 +232,8 @@ static uint32_t g_st_sky_skip = 0;
 static int g_world_logged = 0;
 static int g_last_sky_w = 0;
 static int g_state_synced = 0;
+static int g_bl_logged = 0;
+static uint32_t g_st_bl_pass = 0;
 
 static void ensure_vp(void) {
     if (g_vp_w <= 0 || g_vp_h <= 0) {
@@ -388,6 +391,7 @@ static void load_cfg(void) {
             else if (strcmp(k, "dump") == 0) g_cfg_dump = atoi(v) != 0;
             else if (strcmp(k, "log") == 0) g_cfg_log = atoi(v) != 0;
             else if (strcmp(k, "shadow_mode") == 0) g_shadow_mode = atoi(v);
+            else if (strcmp(k, "shadow_skip_blend") == 0) g_sh_skip_blend = atoi(v) != 0;
             else if (strcmp(k, "shadow_size") == 0) g_sh_size = atoi(v);
             else if (strcmp(k, "shadow_range") == 0) g_sh_range = strtof(v, NULL);
             else if (strcmp(k, "shadow_depth") == 0) g_sh_depth = strtof(v, NULL);
@@ -408,7 +412,7 @@ static void load_cfg(void) {
     build_light_mat();
     char msg[192];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.1 mode=%d sz=%d rng=%.0f dep=%.0f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.2 mode=%d sz=%d rng=%.0f dep=%.0f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_depth, g_sh_str, g_sh_bias,
              g_sun_dir[0], g_sun_dir[1], g_sun_dir[2]);
     glog(msg);
@@ -933,11 +937,11 @@ static void run_shadow_pass(void) {
     g_tex7_dirty = 0;
 
     g_in_sh_pass = 0;
-    if (g_frame_id == 10 || g_frame_id == 60 || g_frame_id == 300) {
+    if (g_frame_id == 1 || g_frame_id == 10 || g_frame_id == 60 || g_frame_id == 300) {
         char msg[240];
         snprintf(msg, sizeof(msg),
-                 "f=%u sky=%u rec=%d play=%u sk(bl=%u nv=%u ne=%u or=%u rl=%u) inv(bd=%u dl=%u) vp=%dx%d fbo=%d rdy=%d",
-                 g_frame_id, g_st_sky, g_rec_cnt, played,
+                 "f=%u sky=%u rec=%d play=%u bp=%u sk(bl=%u nv=%u ne=%u or=%u rl=%u) inv(bd=%u dl=%u) vp=%dx%d fbo=%d rdy=%d",
+                 g_frame_id, g_st_sky, g_rec_cnt, played, g_st_bl_pass,
                  g_st_sk_blend, g_st_sk_novbo, g_st_sk_noebo, g_st_sk_ortho, g_st_sk_role,
                  g_st_inv_bd, g_st_inv_del, sv_vp[2], sv_vp[3], sv_fbo, g_sh_ready);
         glog(msg);
@@ -1300,12 +1304,12 @@ static void hook_Clear(GLbitfield mask) {
         if (g_st_clr == 5 || g_st_clr == 30 || g_st_clr == 120 || g_st_clr == 300) {
             char msg[320];
             snprintf(msg, sizeof(msg),
-                     "hb clr=%u nod=%u drw=%u sky=%u(sk=%u) cam=%d rec=%d ok=%u vp=%dx%d max=%dx%d bl=%d dm=%d mk=0x%x sk(vp=%u rl=%u or=%u bl=%u dm=%u ps=%u nv=%u ne=%u) rdy=%d",
+                     "hb clr=%u nod=%u drw=%u sky=%u(sk=%u) cam=%d rec=%d ok=%u vp=%dx%d max=%dx%d bl=%d dm=%d mk=0x%x sk(vp=%u rl=%u or=%u bl=%u dm=%u ps=%u nv=%u ne=%u) bp=%u rdy=%d",
                      g_st_clr, g_st_clr_nod, g_st_draws, g_st_sky, g_st_sky_skip,
                      g_cam_valid, g_rec_cnt, g_st_rec_ok, g_vp_w, g_vp_h, g_max_vp_w, g_max_vp_h,
                      g_blend, g_depth_mask, (unsigned)mask,
                      g_st_sk_vp, g_st_sk_role, g_st_sk_ortho, g_st_sk_blend, g_st_sk_dmask,
-                     g_st_sk_pos, g_st_sk_novbo, g_st_sk_noebo, g_sh_ready);
+                     g_st_sk_pos, g_st_sk_novbo, g_st_sk_noebo, g_st_bl_pass, g_sh_ready);
             glog(msg);
         }
         if ((mask & GL_DEPTH_BUFFER_BIT) && g_cam_valid && g_rec_cnt >= 3 &&
@@ -1333,11 +1337,25 @@ static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
     }
     if (!g_cam_valid || !g_cur_prog || count < 3) return;
     if (g_vp_w < 400 || g_vp_h < 240) { g_st_sk_vp++; return; }
-    if (g_blend) { g_st_sk_blend++; return; }
     if (!g_depth_mask) { g_st_sk_dmask++; return; }
     struct ProgRec *pr = prog_slot(g_cur_prog);
     if (pr->role != ROLE_WORLD) { g_st_sk_role++; return; }
     if (!pr->has_mvp || !pr->is_persp) { g_st_sk_ortho++; return; }
+    if (g_blend) {
+        if (g_bl_logged < 6) {
+            g_bl_logged++;
+            GLint sr = 0, dr = 0;
+            glGetIntegerv(GL_BLEND_SRC_RGB, &sr);
+            glGetIntegerv(GL_BLEND_DST_RGB, &dr);
+            int real_bl = glIsEnabled(GL_BLEND) ? 1 : 0;
+            char bmsg[160];
+            snprintf(bmsg, sizeof(bmsg), "bl-draw#%d real=%d src=0x%x dst=0x%x cnt=%d vbo=%u",
+                     g_bl_logged, real_bl, (unsigned)sr, (unsigned)dr, (int)count, g_cur_vbo);
+            glog(bmsg);
+        }
+        if (g_sh_skip_blend) { g_st_sk_blend++; return; }
+        g_st_bl_pass++;
+    }
     if (pr->loc_pos < 0 || pr->loc_pos >= MAX_ATTR) { g_st_sk_pos++; return; }
     struct AttrState *a = &g_attr[pr->loc_pos];
     if (!a->enabled || a->vbo == 0 || a->size < 3) { g_st_sk_novbo++; return; }
