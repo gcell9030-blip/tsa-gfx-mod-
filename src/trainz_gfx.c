@@ -31,107 +31,375 @@
 #define SH_DIR "/sdcard/Trainz/shaders"
 #define DUMP_DIR "/sdcard/Trainz/shaders_dump"
 #define MAX_SH_BYTES (512u * 1024u)
+#define SH_CAP 256
+#define PROG_CAP 256
+#define MAX_ATTR 16
+#define REC_CAP 1536
+
+enum ProgRole {
+    ROLE_UNKNOWN = 0,
+    ROLE_IGNORE = 1,
+    ROLE_SKY = 2,
+    ROLE_WORLD = 3,
+    ROLE_ALPHA = 4,
+    ROLE_WORLD_SKIN = 5
+};
 
 typedef void (*pfn_ShaderSource)(GLuint, GLsizei, const GLchar *const *, const GLint *);
 typedef void (*pfn_CompileShader)(GLuint);
+typedef void (*pfn_AttachShader)(GLuint, GLuint);
+typedef void (*pfn_LinkProgram)(GLuint);
 typedef void (*pfn_UseProgram)(GLuint);
+typedef void (*pfn_UniformMatrix4fv)(GLint, GLsizei, GLboolean, const GLfloat *);
+typedef void (*pfn_Uniform3fv)(GLint, GLsizei, const GLfloat *);
+typedef void (*pfn_Uniform3f)(GLint, GLfloat, GLfloat, GLfloat);
+typedef void (*pfn_Uniform1i)(GLint, GLint);
+typedef void (*pfn_Uniform1f)(GLint, GLfloat);
+typedef void (*pfn_VertexAttribPointer)(GLuint, GLint, GLenum, GLboolean, GLsizei, const void *);
+typedef void (*pfn_EnableVertexAttribArray)(GLuint);
+typedef void (*pfn_DisableVertexAttribArray)(GLuint);
+typedef void (*pfn_BindBuffer)(GLenum, GLuint);
+typedef void (*pfn_BufferData)(GLenum, GLsizeiptr, const void *, GLenum);
+typedef void (*pfn_DeleteBuffers)(GLsizei, const GLuint *);
+typedef void (*pfn_ActiveTexture)(GLenum);
+typedef void (*pfn_BindTexture)(GLenum, GLuint);
+typedef void (*pfn_Viewport)(GLint, GLint, GLsizei, GLsizei);
+typedef void (*pfn_Enable)(GLenum);
+typedef void (*pfn_Disable)(GLenum);
+typedef void (*pfn_DepthMask)(GLboolean);
+typedef void (*pfn_Clear)(GLbitfield);
 typedef void (*pfn_DrawElements)(GLenum, GLsizei, GLenum, const void *);
 typedef void (*pfn_DrawArrays)(GLenum, GLint, GLsizei);
 
 static pfn_ShaderSource g_orig_ShaderSource = NULL;
 static pfn_CompileShader g_orig_CompileShader = NULL;
+static pfn_AttachShader g_orig_AttachShader = NULL;
+static pfn_LinkProgram g_orig_LinkProgram = NULL;
 static pfn_UseProgram g_orig_UseProgram = NULL;
+static pfn_UniformMatrix4fv g_orig_UniformMatrix4fv = NULL;
+static pfn_Uniform3fv g_orig_Uniform3fv = NULL;
+static pfn_Uniform3f g_orig_Uniform3f = NULL;
+static pfn_Uniform1i g_orig_Uniform1i = NULL;
+static pfn_Uniform1f g_orig_Uniform1f = NULL;
+static pfn_VertexAttribPointer g_orig_VertexAttribPointer = NULL;
+static pfn_EnableVertexAttribArray g_orig_EnableVertexAttribArray = NULL;
+static pfn_DisableVertexAttribArray g_orig_DisableVertexAttribArray = NULL;
+static pfn_BindBuffer g_orig_BindBuffer = NULL;
+static pfn_BufferData g_orig_BufferData = NULL;
+static pfn_DeleteBuffers g_orig_DeleteBuffers = NULL;
+static pfn_ActiveTexture g_orig_ActiveTexture = NULL;
+static pfn_BindTexture g_orig_BindTexture = NULL;
+static pfn_Viewport g_orig_Viewport = NULL;
+static pfn_Enable g_orig_Enable = NULL;
+static pfn_Disable g_orig_Disable = NULL;
+static pfn_DepthMask g_orig_DepthMask = NULL;
+static pfn_Clear g_orig_Clear = NULL;
 static pfn_DrawElements g_orig_DrawElements = NULL;
 static pfn_DrawArrays g_orig_DrawArrays = NULL;
+
+#define C_ORIG(fn, ...) ((g_orig_##fn ? g_orig_##fn : gl##fn)(__VA_ARGS__))
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_installed = 0;
 static int g_cfg_enabled = 1;
 static int g_cfg_dump = 0;
 static int g_cfg_log = 1;
-static int g_shadow_mode = 0;
+static int g_shadow_mode = 1;
+static int g_sh_size = 1024;
+static float g_sh_range = 65.0f;
+static float g_sh_depth = 140.0f;
+static float g_sh_str = 0.48f;
+static float g_sh_bias = 0.0028f;
+static float g_sun_dir[3] = { 0.42f, 0.58f, 0.70f };
+
 static uint32_t g_prog_ver = 1;
 static struct timespec g_t0;
 static int g_t0_ok = 0;
+
+struct CamBasis {
+    float r[3], u[3], f[3];
+    float fx, fy, lf;
+};
+
+static struct CamBasis g_cam;
+static int g_cam_valid = 0;
+static int g_cam_logged = 0;
+static int g_light_logged = 0;
+static float g_light_mat[16];
+
 static GLuint g_cur_prog = 0;
-static uint64_t g_draw_cnt = 0;
+static GLuint g_cur_vbo = 0;
+static GLuint g_cur_ebo = 0;
+static GLenum g_active_tex = GL_TEXTURE0;
+static int g_tex7_dirty = 0;
+static int g_blend = 0;
+static int g_depth_mask = 1;
+static GLint g_vp_x = 0, g_vp_y = 0, g_vp_w = 0, g_vp_h = 0;
+static GLint g_max_vp_w = 0, g_max_vp_h = 0;
+
+struct AttrState {
+    int enabled;
+    GLuint vbo;
+    GLint size;
+    GLenum type;
+    GLboolean norm;
+    GLsizei stride;
+    const void *ptr;
+};
+static struct AttrState g_attr[MAX_ATTR];
 
 struct ShRec {
     GLuint id;
     int overridden;
+    int is_alpha;
     char name[64];
     char *orig_src;
 };
-#define SH_CAP 256
 static struct ShRec g_sh[SH_CAP];
 
 struct ProgRec {
     GLuint prog;
     uint32_t ver;
+    uint32_t sync_frame;
+    int role;
     GLint loc_time;
+    GLint loc_mvp;
+    GLint loc_pos;
+    GLint loc_main_light;
+    GLint loc_to_sh;
+    GLint loc_sh_map;
+    GLint loc_sh_on;
+    GLint loc_sh_texel;
+    GLint loc_sh_bias;
+    GLint loc_sh_str;
+    GLint loc_sh_dbg;
+    int has_mvp;
+    int is_persp;
+    float last_mvp[16];
+    float last_to_sh[16];
 };
-#define PROG_CAP 256
 static struct ProgRec g_pc[PROG_CAP];
+
+struct DrawRec {
+    int valid;
+    int indexed;
+    GLenum mode;
+    GLsizei count;
+    GLenum type;
+    GLint first;
+    const void *indices;
+    GLuint vbo;
+    GLuint ebo;
+    GLint pos_size;
+    GLenum pos_type;
+    GLboolean pos_norm;
+    GLsizei pos_stride;
+    const void *pos_ptr;
+    float light_mvp[16];
+};
+static struct DrawRec g_rec[REC_CAP];
+static int g_rec_cnt = 0;
+
+static GLuint g_sh_fbo = 0;
+static GLuint g_sh_tex = 0;
+static GLuint g_sh_rb = 0;
+static GLuint g_dp_prog = 0;
+static GLint g_dp_loc_mvp = -1;
+static int g_sh_init_tried = 0;
+static int g_sh_init_ok = 0;
+static int g_sh_ready = 0;
+static int g_in_sh_pass = 0;
+static uint32_t g_frame_id = 1;
+
+static uint32_t g_st_sky = 0;
+static uint32_t g_st_played = 0;
+static uint32_t g_st_sk_blend = 0;
+static uint32_t g_st_sk_novbo = 0;
+static uint32_t g_st_sk_noebo = 0;
+static uint32_t g_st_sk_ortho = 0;
+static uint32_t g_st_sk_role = 0;
+static uint32_t g_st_inv_bd = 0;
+static uint32_t g_st_inv_del = 0;
+
+static float gf_abs(float x) { return x < 0.0f ? -x : x; }
+static float gf_clamp(float x, float a, float b) { return x < a ? a : (x > b ? b : x); }
+static float gf_sqrt(float x) {
+    if (x <= 0.0f) return 0.0f;
+    float r = x > 1.0f ? x : 1.0f;
+    for (int i = 0; i < 8; i++) r = 0.5f * (r + x / r);
+    return r;
+}
+static float gf_dot3(const float a[3], const float b[3]) {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+static void gf_cross3(float o[3], const float a[3], const float b[3]) {
+    o[0] = a[1] * b[2] - a[2] * b[1];
+    o[1] = a[2] * b[0] - a[0] * b[2];
+    o[2] = a[0] * b[1] - a[1] * b[0];
+}
+static float gf_norm3(float v[3]) {
+    float l = gf_sqrt(gf_dot3(v, v));
+    if (l > 1e-6f) {
+        float il = 1.0f / l;
+        v[0] *= il; v[1] *= il; v[2] *= il;
+    }
+    return l;
+}
+static void mat4_mul(float out[16], const float a[16], const float b[16]) {
+    for (int c = 0; c < 4; c++) {
+        for (int r = 0; r < 4; r++) {
+            out[c * 4 + r] = a[0 * 4 + r] * b[c * 4 + 0]
+                           + a[1 * 4 + r] * b[c * 4 + 1]
+                           + a[2 * 4 + r] * b[c * 4 + 2]
+                           + a[3 * 4 + r] * b[c * 4 + 3];
+        }
+    }
+}
+static int is_persp_mat(const float m[16]) {
+    float l3 = m[3] * m[3] + m[7] * m[7] + m[11] * m[11];
+    return l3 > 1e-4f;
+}
+static int extract_cam(const float m[16], struct CamBasis *cb) {
+    float r[3] = { m[0], m[4], m[8] };
+    float u[3] = { m[1], m[5], m[9] };
+    float f[3] = { m[3], m[7], m[11] };
+    float lr = gf_sqrt(gf_dot3(r, r));
+    float lu = gf_sqrt(gf_dot3(u, u));
+    float lf = gf_sqrt(gf_dot3(f, f));
+    if (lr < 1e-4f || lu < 1e-4f || lf < 1e-4f) return 0;
+    float fx = lr / lf, fy = lu / lf;
+    if (fx < 0.15f || fx > 12.0f || fy < 0.15f || fy > 12.0f) return 0;
+    r[0] /= lr; r[1] /= lr; r[2] /= lr;
+    u[0] /= lu; u[1] /= lu; u[2] /= lu;
+    f[0] /= lf; f[1] /= lf; f[2] /= lf;
+    if (gf_abs(gf_dot3(r, u)) > 0.15f || gf_abs(gf_dot3(r, f)) > 0.15f || gf_abs(gf_dot3(u, f)) > 0.15f)
+        return 0;
+    float d = gf_dot3(u, r);
+    u[0] -= r[0] * d; u[1] -= r[1] * d; u[2] -= r[2] * d;
+    gf_norm3(u);
+    float d1 = gf_dot3(f, r), d2 = gf_dot3(f, u);
+    f[0] -= r[0] * d1 + u[0] * d2;
+    f[1] -= r[1] * d1 + u[1] * d2;
+    f[2] -= r[2] * d1 + u[2] * d2;
+    gf_norm3(f);
+    cb->r[0] = r[0]; cb->r[1] = r[1]; cb->r[2] = r[2];
+    cb->u[0] = u[0]; cb->u[1] = u[1]; cb->u[2] = u[2];
+    cb->f[0] = f[0]; cb->f[1] = f[1]; cb->f[2] = f[2];
+    cb->fx = fx; cb->fy = fy; cb->lf = lf;
+    return 1;
+}
+static void build_light_mat(void) {
+    float s[3] = { g_sun_dir[0], g_sun_dir[1], g_sun_dir[2] };
+    if (gf_norm3(s) < 1e-4f) { s[0] = 0.42f; s[1] = 0.58f; s[2] = 0.70f; gf_norm3(s); }
+    float up[3] = { 0.0f, 0.0f, 1.0f };
+    if (gf_abs(s[2]) > 0.95f) { up[1] = 1.0f; up[2] = 0.0f; }
+    float lx[3], ly[3], lz[3];
+    gf_cross3(lx, up, s); gf_norm3(lx);
+    gf_cross3(ly, s, lx); gf_norm3(ly);
+    lz[0] = -s[0]; lz[1] = -s[1]; lz[2] = -s[2];
+    float sx = 1.0f / (2.0f * g_sh_range);
+    float sz = 1.0f / g_sh_depth;
+    g_light_mat[0]  = lx[0] * sx; g_light_mat[1]  = ly[0] * sx; g_light_mat[2]  = lz[0] * sz; g_light_mat[3]  = 0.0f;
+    g_light_mat[4]  = lx[1] * sx; g_light_mat[5]  = ly[1] * sx; g_light_mat[6]  = lz[1] * sz; g_light_mat[7]  = 0.0f;
+    g_light_mat[8]  = lx[2] * sx; g_light_mat[9]  = ly[2] * sx; g_light_mat[10] = lz[2] * sz; g_light_mat[11] = 0.0f;
+    g_light_mat[12] = 0.5f;       g_light_mat[13] = 0.5f;       g_light_mat[14] = 0.5f;       g_light_mat[15] = 1.0f;
+}
+static void build_to_shadow(const float mvp[16], float out[16]) {
+    float ifx = 1.0f / g_cam.fx, ify = 1.0f / g_cam.fy;
+    float camrel[16];
+    for (int c = 0; c < 4; c++) {
+        float e0 = mvp[c * 4 + 0] * ifx;
+        float e1 = mvp[c * 4 + 1] * ify;
+        float e2 = mvp[c * 4 + 3];
+        camrel[c * 4 + 0] = g_cam.r[0] * e0 + g_cam.u[0] * e1 + g_cam.f[0] * e2;
+        camrel[c * 4 + 1] = g_cam.r[1] * e0 + g_cam.u[1] * e1 + g_cam.f[1] * e2;
+        camrel[c * 4 + 2] = g_cam.r[2] * e0 + g_cam.u[2] * e1 + g_cam.f[2] * e2;
+        camrel[c * 4 + 3] = (c == 3) ? 1.0f : 0.0f;
+    }
+    mat4_mul(out, g_light_mat, camrel);
+}
+static void to_shadow_to_lmvp(const float ts[16], float lmvp[16]) {
+    for (int c = 0; c < 4; c++) {
+        for (int r = 0; r < 3; r++) {
+            float v = 2.0f * ts[c * 4 + r];
+            if (c == 3) v -= 1.0f;
+            lmvp[c * 4 + r] = v;
+        }
+        lmvp[c * 4 + 3] = (c == 3) ? 1.0f : 0.0f;
+    }
+}
 
 static void glog(const char *msg) {
     __android_log_print(ANDROID_LOG_INFO, TAG, "%s", msg);
     if (!g_cfg_log) return;
     FILE *f = fopen(LOG_PATH, "a");
-    if (f) {
-        fprintf(f, "%s\n", msg);
-        fclose(f);
-    }
+    if (f) { fprintf(f, "%s\n", msg); fclose(f); }
 }
 
 static void load_cfg(void) {
     mkdir(BASE_DIR, 0755);
     if (access(BASE_DIR "/gfx_dump.flag", F_OK) == 0) g_cfg_dump = 1;
     FILE *f = fopen(CFG_PATH, "r");
-    if (!f) return;
-    char line[128];
-    while (fgets(line, sizeof(line), f)) {
-        char *eq = strchr(line, '=');
-        if (!eq) continue;
-        *eq = '\0';
-        char *k = line;
-        char *v = eq + 1;
-        while (*k == ' ' || *k == '\t') k++;
-        if (strcmp(k, "enabled") == 0) g_cfg_enabled = atoi(v) != 0;
-        else if (strcmp(k, "dump") == 0) g_cfg_dump = atoi(v) != 0;
-        else if (strcmp(k, "log") == 0) g_cfg_log = atoi(v) != 0;
-        else if (strcmp(k, "shadow_mode") == 0) g_shadow_mode = atoi(v);
+    if (f) {
+        char line[160];
+        while (fgets(line, sizeof(line), f)) {
+            char *eq = strchr(line, '=');
+            if (!eq) continue;
+            *eq = '\0';
+            char *k = line;
+            char *v = eq + 1;
+            while (*k == ' ' || *k == '\t') k++;
+            char *ke = k + strlen(k);
+            while (ke > k && (ke[-1] == ' ' || ke[-1] == '\t' || ke[-1] == '\r')) *--ke = '\0';
+            if (strcmp(k, "enabled") == 0) g_cfg_enabled = atoi(v) != 0;
+            else if (strcmp(k, "dump") == 0) g_cfg_dump = atoi(v) != 0;
+            else if (strcmp(k, "log") == 0) g_cfg_log = atoi(v) != 0;
+            else if (strcmp(k, "shadow_mode") == 0) g_shadow_mode = atoi(v);
+            else if (strcmp(k, "shadow_size") == 0) g_sh_size = atoi(v);
+            else if (strcmp(k, "shadow_range") == 0) g_sh_range = strtof(v, NULL);
+            else if (strcmp(k, "shadow_depth") == 0) g_sh_depth = strtof(v, NULL);
+            else if (strcmp(k, "shadow_strength") == 0) g_sh_str = strtof(v, NULL);
+            else if (strcmp(k, "shadow_bias") == 0) g_sh_bias = strtof(v, NULL);
+            else if (strcmp(k, "sun_x") == 0) g_sun_dir[0] = strtof(v, NULL);
+            else if (strcmp(k, "sun_y") == 0) g_sun_dir[1] = strtof(v, NULL);
+            else if (strcmp(k, "sun_z") == 0) g_sun_dir[2] = strtof(v, NULL);
+        }
+        fclose(f);
     }
-    fclose(f);
+    if (g_sh_size < 256) g_sh_size = 256;
+    if (g_sh_size > 2048) g_sh_size = 2048;
+    g_sh_range = gf_clamp(g_sh_range, 15.0f, 250.0f);
+    g_sh_depth = gf_clamp(g_sh_depth, 40.0f, 500.0f);
+    g_sh_str = gf_clamp(g_sh_str, 0.0f, 0.90f);
+    g_sh_bias = gf_clamp(g_sh_bias, 0.0002f, 0.03f);
+    build_light_mat();
+    char msg[192];
+    snprintf(msg, sizeof(msg),
+             "=== TrainzGfx v2 mode=%d sz=%d rng=%.0f dep=%.0f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
+             g_shadow_mode, g_sh_size, g_sh_range, g_sh_depth, g_sh_str, g_sh_bias,
+             g_sun_dir[0], g_sun_dir[1], g_sun_dir[2]);
+    glog(msg);
 }
 
 static float get_time_sec(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
-    if (!g_t0_ok) {
-        g_t0 = now;
-        g_t0_ok = 1;
-        return 0.0f;
-    }
-    double dt = (double)(now.tv_sec - g_t0.tv_sec)
-              + (double)(now.tv_nsec - g_t0.tv_nsec) * 1e-9;
-    return (float)dt;
+    if (!g_t0_ok) { g_t0 = now; g_t0_ok = 1; return 0.0f; }
+    return (float)((double)(now.tv_sec - g_t0.tv_sec)
+                 + (double)(now.tv_nsec - g_t0.tv_nsec) * 1e-9);
 }
 
 static uint32_t fnv1a(const char *s, size_t n) {
     uint32_t h = 2166136261u;
-    for (size_t i = 0; i < n; i++) {
-        h ^= (uint8_t)s[i];
-        h *= 16777619u;
-    }
+    for (size_t i = 0; i < n; i++) { h ^= (uint8_t)s[i]; h *= 16777619u; }
     return h;
 }
 
 static void pick_name(const char *src, size_t len, char *out, size_t osz) {
-    const char *p = src;
-    const char *end = src + len;
+    const char *p = src, *end = src + len;
     int lines = 0;
     while (p < end && lines < 80) {
-        const char *nl = memchr(p, '\n', (size_t)(end - p));
+        const char *nl = (const char *)memchr(p, '\n', (size_t)(end - p));
         size_t lsz = nl ? (size_t)(nl - p) : (size_t)(end - p);
         while (lsz > 0 && (p[lsz - 1] == '\r' || p[lsz - 1] == ' ')) lsz--;
         if (lsz > 6 && p[0] == '/' && p[1] == '/') {
@@ -144,28 +412,21 @@ static void pick_name(const char *src, size_t len, char *out, size_t osz) {
                 while (sl > q && sl[-1] != '/') sl--;
                 size_t nsz = (size_t)((q + qsz) - sl);
                 if (nsz > 0 && nsz < osz) {
-                    memcpy(out, sl, nsz);
-                    out[nsz] = '\0';
-                    return;
+                    memcpy(out, sl, nsz); out[nsz] = '\0'; return;
                 }
             }
         }
         if (lsz > 6 && p[0] == '#' && p[1] == ' ') {
             const char *q = p + 2;
             size_t qsz = lsz - 2;
-            if (qsz > 4 && (memcmp(q + qsz - 4, "_vsh", 4) == 0 ||
-                            memcmp(q + qsz - 4, "_fsh", 4) == 0)) {
-                if (qsz < osz) {
-                    memcpy(out, q, qsz);
-                    out[qsz - 4] = '.';
-                    out[qsz] = '\0';
-                    return;
-                }
+            if (qsz > 4 && qsz < osz &&
+                (memcmp(q + qsz - 4, "_vsh", 4) == 0 ||
+                 memcmp(q + qsz - 4, "_fsh", 4) == 0)) {
+                memcpy(out, q, qsz); out[qsz - 4] = '.'; out[qsz] = '\0'; return;
             }
         }
         if (!nl) break;
-        p = nl + 1;
-        lines++;
+        p = nl + 1; lines++;
     }
     snprintf(out, osz, "unk_%08x.glsl", fnv1a(src, len));
 }
@@ -182,16 +443,10 @@ static char *read_text_file(const char *path, size_t *out_len) {
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
-    if (sz <= 0 || (size_t)sz > MAX_SH_BYTES) {
-        fclose(f);
-        return NULL;
-    }
+    if (sz <= 0 || (size_t)sz > MAX_SH_BYTES) { fclose(f); return NULL; }
     fseek(f, 0, SEEK_SET);
     char *buf = (char *)malloc((size_t)sz + 1);
-    if (!buf) {
-        fclose(f);
-        return NULL;
-    }
+    if (!buf) { fclose(f); return NULL; }
     size_t rd = fread(buf, 1, (size_t)sz, f);
     fclose(f);
     buf[rd] = '\0';
@@ -204,9 +459,7 @@ static int has_macro(const char *src, const char *m, size_t mlen) {
     while ((p = strstr(p, "#define")) != NULL) {
         p += 7;
         while (*p == ' ' || *p == '\t') p++;
-        if (strncmp(p, m, mlen) == 0 && !isalnum((unsigned char)p[mlen]) && p[mlen] != '_') {
-            return 1;
-        }
+        if (strncmp(p, m, mlen) == 0 && !isalnum((unsigned char)p[mlen]) && p[mlen] != '_') return 1;
     }
     return 0;
 }
@@ -246,14 +499,181 @@ static char *merge_defines(const char *orig, const char *ov, size_t ov_len) {
     return res;
 }
 
+static int is_world_vs(const char *n) {
+    return strcmp(n, "default.vsh") == 0 ||
+           strcmp(n, "notex.vsh") == 0 ||
+           strcmp(n, "vsTrainzBumpMain.vsh") == 0 ||
+           strcmp(n, "vsTrainzBumpGlossMain.vsh") == 0 ||
+           strcmp(n, "vsTrainzBumpSpot.vsh") == 0 ||
+           strcmp(n, "vsTrainzBumpGlossSpot.vsh") == 0 ||
+           strcmp(n, "vsTrainzRustBumpGlossMain.vsh") == 0 ||
+           strcmp(n, "vsTrainzRustBumpGlossSpot.vsh") == 0 ||
+           strcmp(n, "vs3DCoreGLSLMaterial.vsh") == 0;
+}
+
+static int is_world_fs(const char *n) {
+    return strcmp(n, "default.fsh") == 0 ||
+           strcmp(n, "alphatest.fsh") == 0 ||
+           strcmp(n, "notex.fsh") == 0 ||
+           strcmp(n, "fsOneTexMaterial.fsh") == 0 ||
+           strcmp(n, "fsGlossMaterial.fsh") == 0 ||
+           strcmp(n, "fsTrainzBumpMain.fsh") == 0 ||
+           strcmp(n, "fsTrainzBumpGlossMain.fsh") == 0 ||
+           strcmp(n, "fsTrainzBumpSpot.fsh") == 0 ||
+           strcmp(n, "fsTrainzBumpGlossSpot.fsh") == 0 ||
+           strcmp(n, "fsTrainzRustBumpGlossMain.fsh") == 0 ||
+           strcmp(n, "fsTrainzRustBumpGlossSpot.fsh") == 0;
+}
+
+static const char *find_main_def(const char *src) {
+    const char *p = src;
+    while ((p = strstr(p, "void main")) != NULL) {
+        if (p == src || p[-1] == '\n' || p[-1] == '\r' || p[-1] == ' ' || p[-1] == '\t') {
+            const char *q = p + 9;
+            while (*q == ' ' || *q == '\t') q++;
+            if (*q == '(') return p;
+        }
+        p += 9;
+    }
+    return NULL;
+}
+
+static char *inject_vs_shadow(const char *name, const char *src, size_t len) {
+    if (strcmp(name, "vs3DCoreGLSLMaterial.vsh") == 0) {
+        const char *needle = "gl_Position = vertex.screenPosition;";
+        const char *hit = strstr(src, needle);
+        const char *mp = find_main_def(src);
+        if (!hit || !mp) return NULL;
+        const char *decl =
+            "\nuniform highp mat4 uGfxToShadow;\n"
+            "uniform lowp float uGfxShadowOn;\n"
+            "varying highp vec3 vGfxShadowPos;\n";
+        const char *add =
+            "gl_Position = vertex.screenPosition;\n"
+            "  vGfxShadowPos = (uGfxShadowOn > 0.5) ? (uGfxToShadow * vec4(vertex.position, 1.0)).xyz : vec3(-1.0);\n";
+        size_t p1 = (size_t)(mp - src), p2 = (size_t)(hit - src);
+        size_t dlen = strlen(decl), nlen = strlen(needle), alen = strlen(add);
+        char *out = (char *)malloc(len + dlen + alen + 16);
+        if (!out) return NULL;
+        size_t w = 0;
+        memcpy(out + w, src, p1); w += p1;
+        memcpy(out + w, decl, dlen); w += dlen;
+        memcpy(out + w, src + p1, p2 - p1); w += (p2 - p1);
+        memcpy(out + w, add, alen); w += alen;
+        memcpy(out + w, src + p2 + nlen, len - (p2 + nlen)); w += len - (p2 + nlen);
+        out[w] = '\0';
+        return out;
+    }
+    const char *mp = find_main_def(src);
+    if (!mp) return NULL;
+    const char *decl =
+        "\nuniform highp mat4 uGfxToShadow;\n"
+        "uniform lowp float uGfxShadowOn;\n"
+        "varying highp vec3 vGfxShadowPos;\n";
+    const char *ren = "void gfx_orig_main";
+    const char *wrap =
+        "\nvoid main()\n{\n"
+        "  gfx_orig_main();\n"
+        "  vGfxShadowPos = (uGfxShadowOn > 0.5) ? (uGfxToShadow * vec4(position, 1.0)).xyz : vec3(-1.0);\n"
+        "}\n";
+    size_t p1 = (size_t)(mp - src);
+    size_t dlen = strlen(decl), rlen = strlen(ren), wlen = strlen(wrap);
+    char *out = (char *)malloc(len + dlen + rlen + wlen + 16);
+    if (!out) return NULL;
+    size_t w = 0;
+    memcpy(out + w, src, p1); w += p1;
+    memcpy(out + w, decl, dlen); w += dlen;
+    memcpy(out + w, ren, rlen); w += rlen;
+    memcpy(out + w, src + p1 + 9, len - (p1 + 9)); w += len - (p1 + 9);
+    memcpy(out + w, wrap, wlen); w += wlen;
+    out[w] = '\0';
+    return out;
+}
+
+static char *inject_fs_shadow(const char *src, size_t len) {
+    const char *mp = find_main_def(src);
+    if (!mp) return NULL;
+    const char *decl =
+        "\n#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+        "#define GFX_HP highp\n"
+        "#else\n"
+        "#define GFX_HP mediump\n"
+        "#endif\n"
+        "uniform sampler2D uGfxShadowMap;\n"
+        "uniform lowp float uGfxShadowOn;\n"
+        "uniform GFX_HP float uGfxTexel;\n"
+        "uniform GFX_HP float uGfxBias;\n"
+        "uniform lowp float uGfxShStr;\n"
+        "uniform lowp float uGfxShDbg;\n"
+        "varying GFX_HP vec3 vGfxShadowPos;\n"
+        "GFX_HP float gfxUnpackD(GFX_HP vec2 rg){ return rg.x + rg.y * (1.0 / 255.0); }\n"
+        "GFX_HP float gfxTap(GFX_HP vec2 uv, GFX_HP float refD){\n"
+        "  GFX_HP float sd = gfxUnpackD(texture2D(uGfxShadowMap, uv).rg);\n"
+        "  return (refD > sd) ? 0.0 : 1.0;\n"
+        "}\n"
+        "lowp float gfxShadow(){\n"
+        "  if (uGfxShadowOn < 0.5) return 1.0;\n"
+        "  GFX_HP vec3 sp = vGfxShadowPos;\n"
+        "  if (sp.x <= 0.004 || sp.x >= 0.996 || sp.y <= 0.004 || sp.y >= 0.996 || sp.z <= 0.001 || sp.z >= 0.999) return 1.0;\n"
+        "  GFX_HP float refD = sp.z - uGfxBias;\n"
+        "  GFX_HP float o = uGfxTexel * 1.25;\n"
+        "  GFX_HP float lit = gfxTap(sp.xy, refD)\n"
+        "    + gfxTap(sp.xy + vec2(o, o), refD)\n"
+        "    + gfxTap(sp.xy + vec2(-o, o), refD)\n"
+        "    + gfxTap(sp.xy + vec2(o, -o), refD)\n"
+        "    + gfxTap(sp.xy + vec2(-o, -o), refD);\n"
+        "  lit *= 0.2;\n"
+        "  GFX_HP float ex = min(sp.x, 1.0 - sp.x);\n"
+        "  GFX_HP float ey = min(sp.y, 1.0 - sp.y);\n"
+        "  GFX_HP float fade = smoothstep(0.0, 0.10, min(ex, ey));\n"
+        "  return mix(1.0, lit, fade);\n"
+        "}\n";
+    const char *ren = "void gfx_orig_main";
+    const char *wrap =
+        "\nvoid main()\n{\n"
+        "  gfx_orig_main();\n"
+        "  lowp float gfxs = gfxShadow();\n"
+        "  if (uGfxShDbg > 0.5) {\n"
+        "    lowp vec3 dcol = mix(vec3(0.20, 0.35, 1.0), vec3(0.85, 1.0, 0.85), gfxs);\n"
+        "    gl_FragColor.rgb = mix(gl_FragColor.rgb, dcol, 0.55);\n"
+        "  } else {\n"
+        "    lowp float shMul = mix(1.0 - uGfxShStr, 1.0, gfxs);\n"
+        "    lowp vec3 shTint = mix(vec3(0.86, 0.92, 1.0), vec3(1.0), gfxs);\n"
+        "    gl_FragColor.rgb *= shMul * shTint;\n"
+        "  }\n"
+        "}\n";
+    size_t p1 = (size_t)(mp - src);
+    size_t dlen = strlen(decl), rlen = strlen(ren), wlen = strlen(wrap);
+    char *out = (char *)malloc(len + dlen + rlen + wlen + 16);
+    if (!out) return NULL;
+    size_t w = 0;
+    memcpy(out + w, src, p1); w += p1;
+    memcpy(out + w, decl, dlen); w += dlen;
+    memcpy(out + w, ren, rlen); w += rlen;
+    memcpy(out + w, src + p1 + 9, len - (p1 + 9)); w += len - (p1 + 9);
+    memcpy(out + w, wrap, wlen); w += wlen;
+    out[w] = '\0';
+    return out;
+}
+
 static struct ShRec *sh_slot(GLuint id) {
-    for (int i = 0; i < SH_CAP; i++) {
-        if (g_sh[i].id == id) return &g_sh[i];
-    }
-    for (int i = 0; i < SH_CAP; i++) {
-        if (g_sh[i].id == 0) return &g_sh[i];
-    }
+    for (int i = 0; i < SH_CAP; i++) if (g_sh[i].id == id) return &g_sh[i];
+    for (int i = 0; i < SH_CAP; i++) if (g_sh[i].id == 0) return &g_sh[i];
     return &g_sh[id % SH_CAP];
+}
+
+static struct ProgRec *prog_slot(GLuint prog) {
+    for (int i = 0; i < PROG_CAP; i++) if (g_pc[i].prog == prog) return &g_pc[i];
+    for (int i = 0; i < PROG_CAP; i++) if (g_pc[i].prog == 0) {
+        memset(&g_pc[i], 0, sizeof(g_pc[i]));
+        g_pc[i].prog = prog;
+        g_pc[i].loc_time = g_pc[i].loc_mvp = g_pc[i].loc_pos = -1;
+        g_pc[i].loc_main_light = g_pc[i].loc_to_sh = g_pc[i].loc_sh_map = -1;
+        g_pc[i].loc_sh_on = g_pc[i].loc_sh_texel = g_pc[i].loc_sh_bias = -1;
+        g_pc[i].loc_sh_str = g_pc[i].loc_sh_dbg = -1;
+        return &g_pc[i];
+    }
+    return &g_pc[prog % PROG_CAP];
 }
 
 static void dump_shader(const char *name, const char *src, size_t len) {
@@ -263,18 +683,240 @@ static void dump_shader(const char *name, const char *src, size_t len) {
     snprintf(path, sizeof(path), DUMP_DIR "/%s", name);
     if (access(path, F_OK) == 0) return;
     FILE *f = fopen(path, "wb");
-    if (f) {
-        fwrite(src, 1, len, f);
-        fclose(f);
+    if (f) { fwrite(src, 1, len, f); fclose(f); }
+}
+
+static GLuint compile_sh_internal(GLenum type, const char *src) {
+    GLuint s = glCreateShader(type);
+    if (!s) return 0;
+    const GLchar *a[1] = { src };
+    C_ORIG(ShaderSource, s, 1, a, NULL);
+    C_ORIG(CompileShader, s);
+    GLint ok = 0;
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char buf[384]; buf[0] = '\0';
+        glGetShaderInfoLog(s, (GLsizei)sizeof(buf), NULL, buf);
+        char msg[460];
+        snprintf(msg, sizeof(msg), "depth shader FAIL: %s", buf);
+        glog(msg);
+        glDeleteShader(s);
+        return 0;
     }
+    return s;
+}
+
+static int init_shadow_gl(void) {
+    if (g_sh_init_tried) return g_sh_init_ok;
+    g_sh_init_tried = 1;
+    const char *dvs =
+        "attribute highp vec3 aPos;\n"
+        "uniform highp mat4 uLightMVP;\n"
+        "varying highp float vDepth;\n"
+        "void main(){\n"
+        "  highp vec4 p = uLightMVP * vec4(aPos, 1.0);\n"
+        "  gl_Position = p;\n"
+        "  vDepth = p.z * 0.5 + 0.5;\n"
+        "}\n";
+    const char *dfs =
+        "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+        "precision highp float;\n"
+        "#else\n"
+        "precision mediump float;\n"
+        "#endif\n"
+        "varying highp float vDepth;\n"
+        "void main(){\n"
+        "  float z = clamp(vDepth, 0.0, 0.9999);\n"
+        "  float r = floor(z * 255.0) / 255.0;\n"
+        "  float g = clamp(z * 255.0 - r * 255.0, 0.0, 1.0);\n"
+        "  gl_FragColor = vec4(r, g, 0.0, 1.0);\n"
+        "}\n";
+    GLuint vs = compile_sh_internal(GL_VERTEX_SHADER, dvs);
+    GLuint fs = compile_sh_internal(GL_FRAGMENT_SHADER, dfs);
+    if (!vs || !fs) {
+        if (vs) glDeleteShader(vs);
+        if (fs) glDeleteShader(fs);
+        return 0;
+    }
+    g_dp_prog = glCreateProgram();
+    C_ORIG(AttachShader, g_dp_prog, vs);
+    C_ORIG(AttachShader, g_dp_prog, fs);
+    glBindAttribLocation(g_dp_prog, 0, "aPos");
+    C_ORIG(LinkProgram, g_dp_prog);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    GLint lok = 0;
+    glGetProgramiv(g_dp_prog, GL_LINK_STATUS, &lok);
+    if (!lok) {
+        glog("depth program link FAIL");
+        glDeleteProgram(g_dp_prog); g_dp_prog = 0;
+        return 0;
+    }
+    g_dp_loc_mvp = glGetUniformLocation(g_dp_prog, "uLightMVP");
+
+    GLint prev_tex = 0, prev_fbo = 0, prev_rb = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
+    glGetIntegerv(GL_RENDERBUFFER_BINDING, &prev_rb);
+
+    glGenTextures(1, &g_sh_tex);
+    C_ORIG(BindTexture, GL_TEXTURE_2D, g_sh_tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, g_sh_size, g_sh_size, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    glGenRenderbuffers(1, &g_sh_rb);
+    glBindRenderbuffer(GL_RENDERBUFFER, g_sh_rb);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, g_sh_size, g_sh_size);
+
+    glGenFramebuffers(1, &g_sh_fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, g_sh_fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_sh_tex, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g_sh_rb);
+    GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
+    glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)prev_rb);
+    C_ORIG(BindTexture, GL_TEXTURE_2D, (GLuint)prev_tex);
+
+    if (st != GL_FRAMEBUFFER_COMPLETE) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "shadow FBO incomplete status=0x%x", (unsigned)st);
+        glog(msg);
+        return 0;
+    }
+    g_sh_init_ok = 1;
+    char msg[128];
+    snprintf(msg, sizeof(msg), "shadow FBO ready %dx%d dp_prog=%u mvp_loc=%d",
+             g_sh_size, g_sh_size, g_dp_prog, g_dp_loc_mvp);
+    glog(msg);
+    return 1;
+}
+
+static void run_shadow_pass(void) {
+    if (!init_shadow_gl()) return;
+    g_in_sh_pass = 1;
+
+    GLint sv_fbo = 0, sv_prog = 0, sv_vbo = 0, sv_ebo = 0, sv_at = GL_TEXTURE0;
+    GLint sv_vp[4] = {0, 0, 0, 0};
+    GLfloat sv_cc[4] = {0, 0, 0, 0};
+    GLboolean sv_cm[4] = {1, 1, 1, 1}, sv_dm = 1;
+    GLint sv_df = GL_LESS;
+    GLfloat sv_pof = 0.0f, sv_pou = 0.0f;
+    GLint sv_a0_en = 0, sv_a0_vbo = 0, sv_a0_sz = 0, sv_a0_ty = 0, sv_a0_nm = 0, sv_a0_st = 0;
+    void *sv_a0_ptr = NULL;
+
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &sv_fbo);
+    glGetIntegerv(GL_VIEWPORT, sv_vp);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &sv_prog);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &sv_vbo);
+    glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &sv_ebo);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &sv_at);
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, sv_cc);
+    glGetBooleanv(GL_COLOR_WRITEMASK, sv_cm);
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &sv_dm);
+    glGetIntegerv(GL_DEPTH_FUNC, &sv_df);
+    glGetFloatv(GL_POLYGON_OFFSET_FACTOR, &sv_pof);
+    glGetFloatv(GL_POLYGON_OFFSET_UNITS, &sv_pou);
+    GLboolean e_dt = glIsEnabled(GL_DEPTH_TEST);
+    GLboolean e_cf = glIsEnabled(GL_CULL_FACE);
+    GLboolean e_bl = glIsEnabled(GL_BLEND);
+    GLboolean e_sc = glIsEnabled(GL_SCISSOR_TEST);
+    GLboolean e_st = glIsEnabled(GL_STENCIL_TEST);
+    GLboolean e_po = glIsEnabled(GL_POLYGON_OFFSET_FILL);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &sv_a0_en);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &sv_a0_vbo);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_SIZE, &sv_a0_sz);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_TYPE, &sv_a0_ty);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &sv_a0_nm);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &sv_a0_st);
+    glGetVertexAttribPointerv(0, GL_VERTEX_ATTRIB_ARRAY_POINTER, &sv_a0_ptr);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, g_sh_fbo);
+    C_ORIG(Viewport, 0, 0, g_sh_size, g_sh_size);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    C_ORIG(DepthMask, GL_TRUE);
+    C_ORIG(Enable, GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+    C_ORIG(Disable, GL_CULL_FACE);
+    C_ORIG(Disable, GL_BLEND);
+    C_ORIG(Disable, GL_SCISSOR_TEST);
+    C_ORIG(Disable, GL_STENCIL_TEST);
+    C_ORIG(Enable, GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(2.5f, 4.0f);
+    glClearColor(1.0f, 1.0f, 0.0f, 1.0f);
+    C_ORIG(Clear, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+    C_ORIG(UseProgram, g_dp_prog);
+    C_ORIG(EnableVertexAttribArray, 0);
+
+    uint32_t played = 0;
+    for (int i = 0; i < g_rec_cnt; i++) {
+        struct DrawRec *r = &g_rec[i];
+        if (!r->valid) continue;
+        C_ORIG(BindBuffer, GL_ARRAY_BUFFER, r->vbo);
+        C_ORIG(VertexAttribPointer, 0, r->pos_size, r->pos_type, r->pos_norm, r->pos_stride, r->pos_ptr);
+        C_ORIG(UniformMatrix4fv, g_dp_loc_mvp, 1, GL_FALSE, r->light_mvp);
+        if (r->indexed) {
+            C_ORIG(BindBuffer, GL_ELEMENT_ARRAY_BUFFER, r->ebo);
+            C_ORIG(DrawElements, r->mode, r->count, r->type, r->indices);
+        } else {
+            C_ORIG(DrawArrays, r->mode, r->first, r->count);
+        }
+        played++;
+    }
+    g_st_played += played;
+    if (played > 0) g_sh_ready = 1;
+
+    C_ORIG(BindBuffer, GL_ARRAY_BUFFER, (GLuint)sv_a0_vbo);
+    if (sv_a0_sz >= 1 && sv_a0_sz <= 4 && sv_a0_ty != 0 && (sv_a0_vbo != 0 || sv_a0_ptr != NULL)) {
+        C_ORIG(VertexAttribPointer, 0, sv_a0_sz, (GLenum)sv_a0_ty, (GLboolean)sv_a0_nm, sv_a0_st, sv_a0_ptr);
+    }
+    if (sv_a0_en) C_ORIG(EnableVertexAttribArray, 0);
+    else C_ORIG(DisableVertexAttribArray, 0);
+
+    C_ORIG(BindBuffer, GL_ARRAY_BUFFER, (GLuint)sv_vbo);
+    C_ORIG(BindBuffer, GL_ELEMENT_ARRAY_BUFFER, (GLuint)sv_ebo);
+    C_ORIG(UseProgram, (GLuint)sv_prog);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)sv_fbo);
+    C_ORIG(Viewport, sv_vp[0], sv_vp[1], sv_vp[2], sv_vp[3]);
+    glClearColor(sv_cc[0], sv_cc[1], sv_cc[2], sv_cc[3]);
+    glColorMask(sv_cm[0], sv_cm[1], sv_cm[2], sv_cm[3]);
+    C_ORIG(DepthMask, sv_dm);
+    glDepthFunc((GLenum)sv_df);
+    glPolygonOffset(sv_pof, sv_pou);
+    if (e_dt) C_ORIG(Enable, GL_DEPTH_TEST); else C_ORIG(Disable, GL_DEPTH_TEST);
+    if (e_cf) C_ORIG(Enable, GL_CULL_FACE); else C_ORIG(Disable, GL_CULL_FACE);
+    if (e_bl) C_ORIG(Enable, GL_BLEND); else C_ORIG(Disable, GL_BLEND);
+    if (e_sc) C_ORIG(Enable, GL_SCISSOR_TEST); else C_ORIG(Disable, GL_SCISSOR_TEST);
+    if (e_st) C_ORIG(Enable, GL_STENCIL_TEST); else C_ORIG(Disable, GL_STENCIL_TEST);
+    if (e_po) C_ORIG(Enable, GL_POLYGON_OFFSET_FILL); else C_ORIG(Disable, GL_POLYGON_OFFSET_FILL);
+
+    C_ORIG(ActiveTexture, GL_TEXTURE7);
+    C_ORIG(BindTexture, GL_TEXTURE_2D, g_sh_tex);
+    C_ORIG(ActiveTexture, (GLenum)sv_at);
+    g_tex7_dirty = 0;
+
+    g_in_sh_pass = 0;
+    if (g_frame_id == 10 || g_frame_id == 60 || g_frame_id == 300) {
+        char msg[240];
+        snprintf(msg, sizeof(msg),
+                 "f=%u sky=%u rec=%d play=%u sk(bl=%u nv=%u ne=%u or=%u rl=%u) inv(bd=%u dl=%u) vp=%dx%d fbo=%d rdy=%d",
+                 g_frame_id, g_st_sky, g_rec_cnt, played,
+                 g_st_sk_blend, g_st_sk_novbo, g_st_sk_noebo, g_st_sk_ortho, g_st_sk_role,
+                 g_st_inv_bd, g_st_inv_del, sv_vp[2], sv_vp[3], sv_fbo, g_sh_ready);
+        glog(msg);
+    }
+    g_rec_cnt = 0;
+    g_frame_id++;
 }
 
 static void hook_ShaderSource(GLuint shader, GLsizei count,
                               const GLchar *const *string, const GLint *length) {
-    pfn_ShaderSource orig = g_orig_ShaderSource ? g_orig_ShaderSource : glShaderSource;
     if (!g_cfg_enabled || count <= 0 || !string) {
-        orig(shader, count, string, length);
-        return;
+        C_ORIG(ShaderSource, shader, count, string, length); return;
     }
     size_t total = 0;
     for (GLsizei i = 0; i < count; i++) {
@@ -282,77 +924,72 @@ static void hook_ShaderSource(GLuint shader, GLsizei count,
         total += (length && length[i] >= 0) ? (size_t)length[i] : strlen(string[i]);
     }
     if (total == 0 || total > MAX_SH_BYTES) {
-        orig(shader, count, string, length);
-        return;
+        C_ORIG(ShaderSource, shader, count, string, length); return;
     }
     char *src = (char *)malloc(total + 1);
-    if (!src) {
-        orig(shader, count, string, length);
-        return;
-    }
+    if (!src) { C_ORIG(ShaderSource, shader, count, string, length); return; }
     size_t off = 0;
     for (GLsizei i = 0; i < count; i++) {
         if (!string[i]) continue;
         size_t n = (length && length[i] >= 0) ? (size_t)length[i] : strlen(string[i]);
-        memcpy(src + off, string[i], n);
-        off += n;
+        memcpy(src + off, string[i], n); off += n;
     }
     src[off] = '\0';
 
     char name[64];
     pick_name(src, off, name, sizeof(name));
     if (is_ui_shader(name, src)) {
-        free(src);
-        orig(shader, count, string, length);
-        return;
+        free(src); C_ORIG(ShaderSource, shader, count, string, length); return;
     }
     dump_shader(name, src, off);
+    int is_alpha = (strcmp(name, "alphatest.fsh") == 0) ||
+                   (strstr(name, "BumpMain") != NULL && strstr(src, "#define CFG_ALPHA_MASK") != NULL);
 
+    char *patched = NULL;
+    const char *tag = NULL;
     char ov_path[256];
     snprintf(ov_path, sizeof(ov_path), SH_DIR "/%s", name);
     size_t ov_len = 0;
     char *ov = read_text_file(ov_path, &ov_len);
-    if (!ov) {
-        pthread_mutex_lock(&g_mu);
-        struct ShRec *r = sh_slot(shader);
-        if (r->orig_src) { free(r->orig_src); r->orig_src = NULL; }
-        r->id = shader;
-        r->overridden = 0;
-        snprintf(r->name, sizeof(r->name), "%s", name);
-        pthread_mutex_unlock(&g_mu);
-        free(src);
-        orig(shader, count, string, length);
-        return;
+    if (ov) {
+        patched = merge_defines(src, ov, ov_len);
+        free(ov);
+        tag = "override";
+    } else if (g_shadow_mode > 0) {
+        if (is_world_vs(name)) {
+            patched = inject_vs_shadow(name, src, off);
+            tag = "sh-vs";
+        } else if (is_world_fs(name)) {
+            patched = inject_fs_shadow(src, off);
+            tag = "sh-fs";
+        }
     }
 
-    char *merged = merge_defines(src, ov, ov_len);
-    free(ov);
-    if (!merged) {
-        free(src);
-        orig(shader, count, string, length);
-        return;
-    }
     pthread_mutex_lock(&g_mu);
     struct ShRec *r = sh_slot(shader);
-    if (r->orig_src) free(r->orig_src);
+    if (r->orig_src) { free(r->orig_src); r->orig_src = NULL; }
     r->id = shader;
-    r->overridden = 1;
-    r->orig_src = src;
+    r->is_alpha = is_alpha;
     snprintf(r->name, sizeof(r->name), "%s", name);
+    if (patched) { r->overridden = 1; r->orig_src = src; }
+    else { r->overridden = 0; }
     pthread_mutex_unlock(&g_mu);
 
-    char msg[128];
-    snprintf(msg, sizeof(msg), "override %s (shader=%u)", name, shader);
-    glog(msg);
-    const GLchar *arr[1] = { merged };
-    orig(shader, 1, arr, NULL);
-    free(merged);
+    if (patched) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "%s %s (shader=%u)", tag, name, shader);
+        glog(msg);
+        const GLchar *arr[1] = { patched };
+        C_ORIG(ShaderSource, shader, 1, arr, NULL);
+        free(patched);
+    } else {
+        free(src);
+        C_ORIG(ShaderSource, shader, count, string, length);
+    }
 }
 
 static void hook_CompileShader(GLuint shader) {
-    pfn_CompileShader orig = g_orig_CompileShader ? g_orig_CompileShader : glCompileShader;
-    orig(shader);
-
+    C_ORIG(CompileShader, shader);
     char *fallback = NULL;
     char name[64] = {0};
     int overridden = 0;
@@ -366,65 +1003,291 @@ static void hook_CompileShader(GLuint shader) {
         r->overridden = 0;
     }
     pthread_mutex_unlock(&g_mu);
-
     if (!overridden) return;
     GLint ok = 0;
     glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
     if (ok) {
         g_prog_ver++;
     } else {
-        char logbuf[512];
-        logbuf[0] = '\0';
+        char logbuf[480]; logbuf[0] = '\0';
         glGetShaderInfoLog(shader, (GLsizei)sizeof(logbuf), NULL, logbuf);
-        char msg[640];
+        char msg[600];
         snprintf(msg, sizeof(msg), "compile FAIL %s -> fallback: %s", name, logbuf);
         glog(msg);
         if (fallback) {
-            pfn_ShaderSource ss = g_orig_ShaderSource ? g_orig_ShaderSource : glShaderSource;
             const GLchar *arr[1] = { fallback };
-            ss(shader, 1, arr, NULL);
-            orig(shader);
+            C_ORIG(ShaderSource, shader, 1, arr, NULL);
+            C_ORIG(CompileShader, shader);
         }
     }
     if (fallback) free(fallback);
 }
 
-static void hook_UseProgram(GLuint program) {
-    pfn_UseProgram orig = g_orig_UseProgram ? g_orig_UseProgram : glUseProgram;
-    orig(program);
-    g_cur_prog = program;
-    if (!g_cfg_enabled || program == 0) return;
+static void hook_AttachShader(GLuint program, GLuint shader) {
+    C_ORIG(AttachShader, program, shader);
+    pthread_mutex_lock(&g_mu);
+    struct ShRec *s = sh_slot(shader);
+    if (s->id == shader && s->name[0]) {
+        struct ProgRec *p = prog_slot(program);
+        p->ver = 0;
+        const char *n = s->name;
+        if (strcmp(n, "vsSkyBox.vsh") == 0 || strcmp(n, "fsSkyBox.fsh") == 0) p->role = ROLE_SKY;
+        else if (strstr(n, "Water") || strcmp(n, "vsPassThrough.vsh") == 0 ||
+                 strcmp(n, "vsDiUI.vsh") == 0 || strcmp(n, "fsDiUI.fsh") == 0) p->role = ROLE_IGNORE;
+        else if (p->role != ROLE_IGNORE && p->role != ROLE_SKY) {
+            if (strcmp(n, "vs3DCoreGLSLMaterial.vsh") == 0) p->role = ROLE_WORLD_SKIN;
+            else if (s->is_alpha) p->role = ROLE_ALPHA;
+            else if (p->role == ROLE_UNKNOWN && (is_world_vs(n) || is_world_fs(n))) p->role = ROLE_WORLD;
+        }
+    }
+    pthread_mutex_unlock(&g_mu);
+}
 
-    struct ProgRec *pr = &g_pc[program & (PROG_CAP - 1)];
-    if (pr->prog != program || pr->ver != g_prog_ver) {
-        pr->prog = program;
+static void hook_LinkProgram(GLuint program) {
+    C_ORIG(LinkProgram, program);
+    struct ProgRec *p = prog_slot(program);
+    p->ver = 0;
+}
+
+static int is_recv_role(int r) {
+    return r == ROLE_WORLD || r == ROLE_ALPHA || r == ROLE_WORLD_SKIN;
+}
+
+static void sync_prog_shadow(struct ProgRec *pr) {
+    if (g_tex7_dirty && g_sh_ready) {
+        C_ORIG(ActiveTexture, GL_TEXTURE7);
+        C_ORIG(BindTexture, GL_TEXTURE_2D, g_sh_tex);
+        C_ORIG(ActiveTexture, g_active_tex);
+        g_tex7_dirty = 0;
+    }
+    if (pr->sync_frame != g_frame_id) {
+        pr->sync_frame = g_frame_id;
+        if (pr->loc_sh_map >= 0) C_ORIG(Uniform1i, pr->loc_sh_map, 7);
+        if (pr->loc_sh_texel >= 0) C_ORIG(Uniform1f, pr->loc_sh_texel, 1.0f / (float)g_sh_size);
+        if (pr->loc_sh_bias >= 0) C_ORIG(Uniform1f, pr->loc_sh_bias, g_sh_bias);
+        if (pr->loc_sh_str >= 0) C_ORIG(Uniform1f, pr->loc_sh_str, g_sh_str);
+        if (pr->loc_sh_dbg >= 0) C_ORIG(Uniform1f, pr->loc_sh_dbg, g_shadow_mode == 2 ? 1.0f : 0.0f);
+    }
+    int on = (g_shadow_mode > 0 && g_sh_ready && g_cam_valid && pr->has_mvp && pr->is_persp);
+    if (pr->loc_sh_on >= 0) C_ORIG(Uniform1f, pr->loc_sh_on, on ? 1.0f : 0.0f);
+    if (g_shadow_mode > 0 && g_cam_valid && pr->has_mvp && pr->is_persp && pr->loc_to_sh >= 0) {
+        build_to_shadow(pr->last_mvp, pr->last_to_sh);
+        C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
+    }
+}
+
+static void hook_UseProgram(GLuint program) {
+    C_ORIG(UseProgram, program);
+    g_cur_prog = program;
+    if (!g_cfg_enabled || g_in_sh_pass || program == 0) return;
+    struct ProgRec *pr = prog_slot(program);
+    if (pr->ver != g_prog_ver) {
         pr->ver = g_prog_ver;
         pr->loc_time = glGetUniformLocation(program, "uGfxTime");
+        pr->loc_mvp = glGetUniformLocation(program, "mvp");
+        pr->loc_pos = glGetAttribLocation(program, "position");
+        pr->loc_main_light = glGetUniformLocation(program, "mainLightDir");
+        pr->loc_to_sh = glGetUniformLocation(program, "uGfxToShadow");
+        pr->loc_sh_map = glGetUniformLocation(program, "uGfxShadowMap");
+        pr->loc_sh_on = glGetUniformLocation(program, "uGfxShadowOn");
+        pr->loc_sh_texel = glGetUniformLocation(program, "uGfxTexel");
+        pr->loc_sh_bias = glGetUniformLocation(program, "uGfxBias");
+        pr->loc_sh_str = glGetUniformLocation(program, "uGfxShStr");
+        pr->loc_sh_dbg = glGetUniformLocation(program, "uGfxShDbg");
+        if (pr->loc_sh_map >= 0) C_ORIG(Uniform1i, pr->loc_sh_map, 7);
     }
-    if (pr->loc_time >= 0) {
-        glUniform1f(pr->loc_time, get_time_sec());
+    if (pr->loc_time >= 0) C_ORIG(Uniform1f, pr->loc_time, get_time_sec());
+    if (g_shadow_mode > 0 && is_recv_role(pr->role)) sync_prog_shadow(pr);
+}
+
+static void hook_UniformMatrix4fv(GLint loc, GLsizei count, GLboolean trans, const GLfloat *val) {
+    C_ORIG(UniformMatrix4fv, loc, count, trans, val);
+    if (!g_cfg_enabled || g_in_sh_pass || !g_cur_prog || !val || count != 1 || trans) return;
+    struct ProgRec *pr = prog_slot(g_cur_prog);
+    if (loc != pr->loc_mvp) return;
+    memcpy(pr->last_mvp, val, 16 * sizeof(float));
+    pr->has_mvp = 1;
+    pr->is_persp = is_persp_mat(val);
+    if (pr->role == ROLE_SKY) {
+        if (extract_cam(val, &g_cam)) {
+            g_cam_valid = 1;
+            g_st_sky++;
+            if (!g_cam_logged) {
+                g_cam_logged = 1;
+                char msg[240];
+                snprintf(msg, sizeof(msg),
+                         "sky cam r=(%.2f,%.2f,%.2f) u=(%.2f,%.2f,%.2f) f=(%.2f,%.2f,%.2f) fx=%.2f fy=%.2f lf=%.2f",
+                         g_cam.r[0], g_cam.r[1], g_cam.r[2],
+                         g_cam.u[0], g_cam.u[1], g_cam.u[2],
+                         g_cam.f[0], g_cam.f[1], g_cam.f[2],
+                         g_cam.fx, g_cam.fy, g_cam.lf);
+                glog(msg);
+            }
+        }
+    } else if (g_shadow_mode > 0 && is_recv_role(pr->role)) {
+        int on = (g_sh_ready && g_cam_valid && pr->is_persp);
+        if (pr->loc_sh_on >= 0) C_ORIG(Uniform1f, pr->loc_sh_on, on ? 1.0f : 0.0f);
+        if (g_cam_valid && pr->is_persp && pr->loc_to_sh >= 0) {
+            build_to_shadow(val, pr->last_to_sh);
+            C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
+        }
     }
+}
+
+static void hook_Uniform3fv(GLint loc, GLsizei count, const GLfloat *val) {
+    C_ORIG(Uniform3fv, loc, count, val);
+    if (!g_light_logged && val && count == 1 && g_cur_prog) {
+        struct ProgRec *pr = prog_slot(g_cur_prog);
+        if (loc == pr->loc_main_light && pr->loc_main_light >= 0) {
+            g_light_logged = 1;
+            char msg[128];
+            snprintf(msg, sizeof(msg), "game mainLightDir=(%.3f,%.3f,%.3f)", val[0], val[1], val[2]);
+            glog(msg);
+        }
+    }
+}
+
+static void hook_Uniform3f(GLint loc, GLfloat x, GLfloat y, GLfloat z) {
+    C_ORIG(Uniform3f, loc, x, y, z);
+    if (!g_light_logged && g_cur_prog) {
+        struct ProgRec *pr = prog_slot(g_cur_prog);
+        if (loc == pr->loc_main_light && pr->loc_main_light >= 0) {
+            g_light_logged = 1;
+            char msg[128];
+            snprintf(msg, sizeof(msg), "game mainLightDir=(%.3f,%.3f,%.3f)", x, y, z);
+            glog(msg);
+        }
+    }
+}
+
+static void hook_Uniform1i(GLint loc, GLint v) { C_ORIG(Uniform1i, loc, v); }
+static void hook_Uniform1f(GLint loc, GLfloat v) { C_ORIG(Uniform1f, loc, v); }
+
+static void hook_VertexAttribPointer(GLuint idx, GLint sz, GLenum ty, GLboolean nm, GLsizei st, const void *ptr) {
+    C_ORIG(VertexAttribPointer, idx, sz, ty, nm, st, ptr);
+    if (!g_in_sh_pass && idx < MAX_ATTR) {
+        g_attr[idx].vbo = g_cur_vbo; g_attr[idx].size = sz;
+        g_attr[idx].type = ty; g_attr[idx].norm = nm;
+        g_attr[idx].stride = st; g_attr[idx].ptr = ptr;
+    }
+}
+static void hook_EnableVertexAttribArray(GLuint idx) {
+    C_ORIG(EnableVertexAttribArray, idx);
+    if (!g_in_sh_pass && idx < MAX_ATTR) g_attr[idx].enabled = 1;
+}
+static void hook_DisableVertexAttribArray(GLuint idx) {
+    C_ORIG(DisableVertexAttribArray, idx);
+    if (!g_in_sh_pass && idx < MAX_ATTR) g_attr[idx].enabled = 0;
+}
+static void hook_BindBuffer(GLenum target, GLuint buf) {
+    C_ORIG(BindBuffer, target, buf);
+    if (!g_in_sh_pass) {
+        if (target == GL_ARRAY_BUFFER) g_cur_vbo = buf;
+        else if (target == GL_ELEMENT_ARRAY_BUFFER) g_cur_ebo = buf;
+    }
+}
+static void invalidate_buf(GLuint buf, int is_del) {
+    if (!buf) return;
+    for (int i = 0; i < g_rec_cnt; i++) {
+        if (g_rec[i].valid && (g_rec[i].vbo == buf || g_rec[i].ebo == buf)) {
+            g_rec[i].valid = 0;
+            if (is_del) g_st_inv_del++; else g_st_inv_bd++;
+        }
+    }
+}
+static void hook_BufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage) {
+    C_ORIG(BufferData, target, size, data, usage);
+    if (!g_in_sh_pass) {
+        if (target == GL_ARRAY_BUFFER) invalidate_buf(g_cur_vbo, 0);
+        else if (target == GL_ELEMENT_ARRAY_BUFFER) invalidate_buf(g_cur_ebo, 0);
+    }
+}
+static void hook_DeleteBuffers(GLsizei n, const GLuint *bufs) {
+    if (!g_in_sh_pass && bufs) {
+        for (GLsizei i = 0; i < n; i++) invalidate_buf(bufs[i], 1);
+    }
+    C_ORIG(DeleteBuffers, n, bufs);
+}
+static void hook_ActiveTexture(GLenum tex) {
+    C_ORIG(ActiveTexture, tex);
+    if (!g_in_sh_pass) g_active_tex = tex;
+}
+static void hook_BindTexture(GLenum target, GLuint tex) {
+    C_ORIG(BindTexture, target, tex);
+    if (!g_in_sh_pass && target == GL_TEXTURE_2D && g_active_tex == GL_TEXTURE7 && tex != g_sh_tex)
+        g_tex7_dirty = 1;
+}
+static void hook_Viewport(GLint x, GLint y, GLsizei w, GLsizei h) {
+    C_ORIG(Viewport, x, y, w, h);
+    if (!g_in_sh_pass) {
+        g_vp_x = x; g_vp_y = y; g_vp_w = w; g_vp_h = h;
+        if (w > g_max_vp_w) g_max_vp_w = w;
+        if (h > g_max_vp_h) g_max_vp_h = h;
+    }
+}
+static void hook_Enable(GLenum cap) {
+    C_ORIG(Enable, cap);
+    if (!g_in_sh_pass && cap == GL_BLEND) g_blend = 1;
+}
+static void hook_Disable(GLenum cap) {
+    C_ORIG(Disable, cap);
+    if (!g_in_sh_pass && cap == GL_BLEND) g_blend = 0;
+}
+static void hook_DepthMask(GLboolean flag) {
+    C_ORIG(DepthMask, flag);
+    if (!g_in_sh_pass) g_depth_mask = flag ? 1 : 0;
+}
+static void hook_Clear(GLbitfield mask) {
+    if (g_cfg_enabled && g_shadow_mode > 0 && !g_in_sh_pass &&
+        (mask & GL_DEPTH_BUFFER_BIT) && g_cam_valid && g_rec_cnt >= 3 &&
+        g_vp_w >= 400 && g_vp_h >= 240 && g_vp_w * 4 >= g_max_vp_w * 3) {
+        run_shadow_pass();
+    }
+    C_ORIG(Clear, mask);
+}
+
+static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
+                        GLint first, const void *indices) {
+    if (!g_cfg_enabled || g_shadow_mode <= 0 || g_in_sh_pass || !g_cam_valid) return;
+    if (count < 3 || g_vp_w < 400 || g_vp_h < 240 || !g_cur_prog) return;
+    if (g_blend || !g_depth_mask) { g_st_sk_blend++; return; }
+    struct ProgRec *pr = prog_slot(g_cur_prog);
+    if (pr->role != ROLE_WORLD) { g_st_sk_role++; return; }
+    if (!pr->has_mvp || !pr->is_persp) { g_st_sk_ortho++; return; }
+    if (pr->loc_pos < 0 || pr->loc_pos >= MAX_ATTR) return;
+    struct AttrState *a = &g_attr[pr->loc_pos];
+    if (!a->enabled || a->vbo == 0 || a->size < 3) { g_st_sk_novbo++; return; }
+    if (indexed && g_cur_ebo == 0) { g_st_sk_noebo++; return; }
+    if (g_rec_cnt >= REC_CAP) return;
+
+    struct DrawRec *r = &g_rec[g_rec_cnt++];
+    r->valid = 1;
+    r->indexed = indexed;
+    r->mode = mode;
+    r->count = count;
+    r->type = type;
+    r->first = first;
+    r->indices = indices;
+    r->vbo = a->vbo;
+    r->ebo = indexed ? g_cur_ebo : 0;
+    r->pos_size = a->size;
+    r->pos_type = a->type;
+    r->pos_norm = a->norm;
+    r->pos_stride = a->stride;
+    r->pos_ptr = a->ptr;
+    to_shadow_to_lmvp(pr->last_to_sh, r->light_mvp);
 }
 
 static void hook_DrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) {
-    pfn_DrawElements orig = g_orig_DrawElements ? g_orig_DrawElements : glDrawElements;
-    g_draw_cnt++;
-    (void)g_shadow_mode;
-    orig(mode, count, type, indices);
+    record_draw(1, mode, count, type, 0, indices);
+    C_ORIG(DrawElements, mode, count, type, indices);
 }
-
 static void hook_DrawArrays(GLenum mode, GLint first, GLsizei count) {
-    pfn_DrawArrays orig = g_orig_DrawArrays ? g_orig_DrawArrays : glDrawArrays;
-    g_draw_cnt++;
-    orig(mode, first, count);
+    record_draw(0, mode, count, 0, first, NULL);
+    C_ORIG(DrawArrays, mode, first, count);
 }
 
-struct ModInfo {
-    uintptr_t base, lo, hi;
-    const Elf32_Dyn *dyn;
-    int found;
-};
-
+struct ModInfo { uintptr_t base, lo, hi; const Elf32_Dyn *dyn; int found; };
 static struct ModInfo g_target;
 static struct ModInfo g_modern;
 
@@ -433,21 +1296,15 @@ static int phdr_cb(struct dl_phdr_info *info, size_t sz, void *data) {
     if (!info->dlpi_name) return 0;
     struct ModInfo *dst = NULL;
     if (strstr(info->dlpi_name, "libtrainz_ang1gs.so") ||
-        strstr(info->dlpi_name, "libtrainz_ang17tgs.so")) {
-        dst = &g_target;
-    } else if (strstr(info->dlpi_name, "libtrainz_modern.so")) {
-        dst = &g_modern;
-    }
+        strstr(info->dlpi_name, "libtrainz_ang17tgs.so")) dst = &g_target;
+    else if (strstr(info->dlpi_name, "libtrainz_modern.so")) dst = &g_modern;
     if (!dst) return 0;
     dst->base = (uintptr_t)info->dlpi_addr;
-    dst->lo = UINTPTR_MAX;
-    dst->hi = 0;
-    dst->dyn = NULL;
+    dst->lo = UINTPTR_MAX; dst->hi = 0; dst->dyn = NULL;
     for (Elf32_Half i = 0; i < info->dlpi_phnum; i++) {
         const Elf32_Phdr *ph = &info->dlpi_phdr[i];
         if (ph->p_type == PT_LOAD) {
-            uintptr_t a = dst->base + ph->p_vaddr;
-            uintptr_t b = a + ph->p_memsz;
+            uintptr_t a = dst->base + ph->p_vaddr, b = a + ph->p_memsz;
             if (a < dst->lo) dst->lo = a;
             if (b > dst->hi) dst->hi = b;
         } else if (ph->p_type == PT_DYNAMIC) {
@@ -464,11 +1321,7 @@ static uintptr_t dyn_ptr(const struct ModInfo *m, Elf32_Addr p) {
     return m->base + (uintptr_t)p;
 }
 
-struct HookEntry {
-    const char *sym;
-    void *repl;
-    void **orig;
-};
+struct HookEntry { const char *sym; void *repl; void **orig; };
 
 static int scan_rel(const struct ModInfo *m, const Elf32_Rel *rels, size_t nrel,
                     const Elf32_Sym *syms, const char *strs, size_t strsz,
@@ -491,12 +1344,7 @@ static int scan_rel(const struct ModInfo *m, const Elf32_Rel *rels, size_t nrel,
             }
             if (cur == (uintptr_t)hs[k].repl) continue;
             uintptr_t pg = (uintptr_t)slot & ~((uintptr_t)pgsz - 1);
-            if (mprotect((void *)pg, (size_t)pgsz, PROT_READ | PROT_WRITE) != 0) {
-                char msg[96];
-                snprintf(msg, sizeof(msg), "mprotect fail %s errno=%d", nm, errno);
-                glog(msg);
-                continue;
-            }
+            if (mprotect((void *)pg, (size_t)pgsz, PROT_READ | PROT_WRITE) != 0) continue;
             *hs[k].orig = (void *)cur;
             *slot = (uintptr_t)hs[k].repl;
             __sync_synchronize();
@@ -529,17 +1377,36 @@ static int try_install(int wait_modern) {
     if (!str_p || !sym_p || !str_sz) return 0;
 
     struct HookEntry hs[] = {
-        { "glShaderSource",  (void *)hook_ShaderSource,  (void **)&g_orig_ShaderSource },
-        { "glCompileShader", (void *)hook_CompileShader, (void **)&g_orig_CompileShader },
-        { "glUseProgram",    (void *)hook_UseProgram,    (void **)&g_orig_UseProgram },
-        { "glDrawElements",  (void *)hook_DrawElements,  (void **)&g_orig_DrawElements },
-        { "glDrawArrays",    (void *)hook_DrawArrays,    (void **)&g_orig_DrawArrays },
+        { "glShaderSource",               (void *)hook_ShaderSource,               (void **)&g_orig_ShaderSource },
+        { "glCompileShader",              (void *)hook_CompileShader,              (void **)&g_orig_CompileShader },
+        { "glAttachShader",               (void *)hook_AttachShader,               (void **)&g_orig_AttachShader },
+        { "glLinkProgram",                (void *)hook_LinkProgram,                (void **)&g_orig_LinkProgram },
+        { "glUseProgram",                 (void *)hook_UseProgram,                 (void **)&g_orig_UseProgram },
+        { "glUniformMatrix4fv",           (void *)hook_UniformMatrix4fv,           (void **)&g_orig_UniformMatrix4fv },
+        { "glUniform3fv",                 (void *)hook_Uniform3fv,                 (void **)&g_orig_Uniform3fv },
+        { "glUniform3f",                  (void *)hook_Uniform3f,                  (void **)&g_orig_Uniform3f },
+        { "glUniform1i",                  (void *)hook_Uniform1i,                  (void **)&g_orig_Uniform1i },
+        { "glUniform1f",                  (void *)hook_Uniform1f,                  (void **)&g_orig_Uniform1f },
+        { "glVertexAttribPointer",        (void *)hook_VertexAttribPointer,        (void **)&g_orig_VertexAttribPointer },
+        { "glEnableVertexAttribArray",    (void *)hook_EnableVertexAttribArray,    (void **)&g_orig_EnableVertexAttribArray },
+        { "glDisableVertexAttribArray",   (void *)hook_DisableVertexAttribArray,   (void **)&g_orig_DisableVertexAttribArray },
+        { "glBindBuffer",                 (void *)hook_BindBuffer,                 (void **)&g_orig_BindBuffer },
+        { "glBufferData",                 (void *)hook_BufferData,                 (void **)&g_orig_BufferData },
+        { "glDeleteBuffers",              (void *)hook_DeleteBuffers,              (void **)&g_orig_DeleteBuffers },
+        { "glActiveTexture",              (void *)hook_ActiveTexture,              (void **)&g_orig_ActiveTexture },
+        { "glBindTexture",                (void *)hook_BindTexture,                (void **)&g_orig_BindTexture },
+        { "glViewport",                   (void *)hook_Viewport,                   (void **)&g_orig_Viewport },
+        { "glEnable",                     (void *)hook_Enable,                     (void **)&g_orig_Enable },
+        { "glDisable",                    (void *)hook_Disable,                    (void **)&g_orig_Disable },
+        { "glDepthMask",                  (void *)hook_DepthMask,                  (void **)&g_orig_DepthMask },
+        { "glClear",                      (void *)hook_Clear,                      (void **)&g_orig_Clear },
+        { "glDrawElements",               (void *)hook_DrawElements,               (void **)&g_orig_DrawElements },
+        { "glDrawArrays",                 (void *)hook_DrawArrays,                 (void **)&g_orig_DrawArrays },
     };
     size_t nh = sizeof(hs) / sizeof(hs[0]);
     if (wait_modern && g_modern.found && rel_p && rel_sz) {
         int chk = scan_rel(&g_target, (const Elf32_Rel *)rel_p, rel_sz / sizeof(Elf32_Rel),
-                           (const Elf32_Sym *)sym_p, (const char *)str_p, str_sz,
-                           hs, 1, 1);
+                           (const Elf32_Sym *)sym_p, (const char *)str_p, str_sz, hs, 1, 1);
         if (chk < 0) return 0;
         g_installed = 1;
     }
@@ -556,9 +1423,12 @@ static int try_install(int wait_modern) {
     }
     if (tot > 0) {
         g_installed = 1;
-        char msg[128];
-        snprintf(msg, sizeof(msg), "installed %d GOT hooks (modern=%d dump=%d)",
-                 tot, g_modern.found, g_cfg_dump);
+        char msg[192];
+        snprintf(msg, sizeof(msg),
+                 "installed %d/%u GOT hooks (modern=%d dump=%d clear=%d m4=%d vp=%d bd=%d)",
+                 tot, (unsigned)nh, g_modern.found, g_cfg_dump,
+                 g_orig_Clear != NULL, g_orig_UniformMatrix4fv != NULL,
+                 g_orig_VertexAttribPointer != NULL, g_orig_BindBuffer != NULL);
         glog(msg);
     }
     return g_installed;
