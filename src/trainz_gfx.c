@@ -146,16 +146,22 @@ static float g_sh_far_range = 850.0f;
 static float g_sh_far_depth = 1400.0f;
 static float g_sh_far_focus = 0.66f;
 static int g_fog_on = 1;
-static float g_fog_start = 240.0f;
-static float g_fog_end = 1800.0f;
-static float g_fog_density = 0.72f;
+static float g_fog_start = 80.0f;
+static float g_fog_end = 950.0f;
+static float g_fog_density = 0.90f;
+static float g_fog_curve = 3.2f;
 static int g_fog_color_auto = 1;
 static float g_fog_r = 0.66f;
 static float g_fog_g = 0.79f;
 static float g_fog_b = 0.93f;
-static int g_sway_on = 1;
+static int g_sway_on = 0;
 static float g_sway_amp = 1.0f;
 static float g_sway_speed = 1.0f;
+static int g_tsway_on = 1;
+static float g_tsway_amp = 1.0f;
+static float g_tsway_speed = 1.0f;
+static int g_tsway_min_cnt = 120;
+static int g_tsway_axis = 0;
 static uint32_t g_sway_frame = 0xFFFFFFFFu;
 static int g_sway_mat_ok = 0;
 static float g_sway_mat[16];
@@ -276,6 +282,7 @@ struct ProgRec {
     GLint loc_fog_on;
     GLint loc_fog_range;
     GLint loc_fog_col;
+    GLint loc_fog_curve;
     int uv_queried;
     GLint loc_uv;
     GLint loc_diff;
@@ -585,6 +592,12 @@ static void load_cfg(void) {
             else if (strcmp(k, "sway_on") == 0) g_sway_on = atoi(v) != 0;
             else if (strcmp(k, "sway_amp") == 0) g_sway_amp = strtof(v, NULL);
             else if (strcmp(k, "sway_speed") == 0) g_sway_speed = strtof(v, NULL);
+            else if (strcmp(k, "fog_curve") == 0) g_fog_curve = strtof(v, NULL);
+            else if (strcmp(k, "train_sway_on") == 0) g_tsway_on = atoi(v) != 0;
+            else if (strcmp(k, "train_sway_amp") == 0) g_tsway_amp = strtof(v, NULL);
+            else if (strcmp(k, "train_sway_speed") == 0) g_tsway_speed = strtof(v, NULL);
+            else if (strcmp(k, "train_sway_min_cnt") == 0) g_tsway_min_cnt = atoi(v);
+            else if (strcmp(k, "train_sway_axis") == 0) g_tsway_axis = atoi(v) != 0;
         }
         fclose(f);
     }
@@ -604,15 +617,20 @@ static void load_cfg(void) {
     g_fog_g = gf_clamp(g_fog_g, 0.0f, 1.0f);
     g_fog_b = gf_clamp(g_fog_b, 0.0f, 1.0f);
     g_sway_amp = gf_clamp(g_sway_amp, 0.0f, 2.0f);
-    g_sway_speed = gf_clamp(g_sway_speed, 0.2f, 2.5f);
+    g_sway_on = 0;
+    g_fog_curve = gf_clamp(g_fog_curve, 0.0f, 8.0f);
+    g_tsway_amp = gf_clamp(g_tsway_amp, 0.0f, 2.5f);
+    g_tsway_speed = gf_clamp(g_tsway_speed, 0.2f, 2.5f);
+    if (g_tsway_min_cnt < 12) g_tsway_min_cnt = 12;
+    if (g_tsway_min_cnt > 5000) g_tsway_min_cnt = 5000;
     build_light_mat();
-    char msg[320];
+    char msg[360];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.9 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f fog=%d(%.0f-%.0f,d=%.2f) sway=%d(a=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.10 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias,
-             g_fog_on, g_fog_start, g_fog_end, g_fog_density,
-             g_sway_on, g_sway_amp, g_sway_speed,
+             g_fog_on, g_fog_start, g_fog_end, g_fog_density, g_fog_curve,
+             g_tsway_on, g_tsway_amp, g_tsway_speed, g_tsway_min_cnt, g_tsway_axis,
              g_sun_dir[0], g_sun_dir[1], g_sun_dir[2]);
     glog(msg);
 }
@@ -895,6 +913,7 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "uniform lowp float uGfxFogOn;\n"
         "uniform GFX_HP vec3 uGfxFogRange;\n"
         "uniform lowp vec3 uGfxFogColor;\n"
+        "uniform GFX_HP float uGfxFogCurve;\n"
         "varying GFX_HP vec3 vGfxShadowPos;\n"
         "varying GFX_HP vec3 vGfxShadowPosFar;\n"
         "varying GFX_HP float vGfxFogDist;\n"
@@ -996,8 +1015,9 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "    lowp vec3 shTint = mix(vec3(0.90, 0.94, 1.0), vec3(1.0), gfxs);\n"
         "    gl_FragColor.rgb *= shMul * shTint;\n"
         "    if (uGfxFogOn > 0.5 && gl_FragColor.a > 0.004) {\n"
-        "      GFX_HP float fT = clamp((vGfxFogDist - uGfxFogRange.x) * uGfxFogRange.y, 0.0, 1.0);\n"
-        "      fT = fT * fT * (3.0 - 2.0 * fT);\n"
+        "      GFX_HP float fD = max(0.0, vGfxFogDist - uGfxFogRange.x) * uGfxFogRange.y;\n"
+        "      GFX_HP float fL = clamp(fD, 0.0, 1.0);\n"
+        "      GFX_HP float fT = (uGfxFogCurve > 0.05) ? (1.0 - exp(-min(fD * uGfxFogCurve, 12.0))) : (fL * fL * (3.0 - 2.0 * fL));\n"
         "      lowp float fA = clamp(fT * uGfxFogRange.z * gl_FragColor.a, 0.0, 1.0);\n"
         "      gl_FragColor.rgb = mix(gl_FragColor.rgb, uGfxFogColor, fA);\n"
         "    }\n"
@@ -1035,6 +1055,7 @@ static struct ProgRec *prog_slot(GLuint prog) {
         g_pc[i].loc_to_sh_far = g_pc[i].loc_sh_map_far = g_pc[i].loc_sh_far_on = -1;
         g_pc[i].loc_sh_texel_far = g_pc[i].loc_sh_bias_far = -1;
         g_pc[i].loc_fog_on = g_pc[i].loc_fog_range = g_pc[i].loc_fog_col = -1;
+        g_pc[i].loc_fog_curve = -1;
         g_pc[i].has_raw_light = 0;
         return &g_pc[i];
     }
@@ -2002,6 +2023,7 @@ static void sync_prog_shadow(struct ProgRec *pr) {
             compute_fog_color(fc);
             C_ORIG(Uniform3f, pr->loc_fog_col, fc[0], fc[1], fc[2]);
         }
+        if (pr->loc_fog_curve >= 0) C_ORIG(Uniform1f, pr->loc_fog_curve, g_fog_curve);
     }
     int on = (g_shadow_mode > 0 && g_sh_ready && g_cam_valid && pr->has_mvp && pr->is_persp && g_eff_sh_str > 0.005f);
     int far_on = (on && g_sh_far_on && g_sh_far_ready);
@@ -2072,6 +2094,7 @@ static void hook_UseProgram(GLuint program) {
         pr->loc_fog_on = glGetUniformLocation(program, "uGfxFogOn");
         pr->loc_fog_range = glGetUniformLocation(program, "uGfxFogRange");
         pr->loc_fog_col = glGetUniformLocation(program, "uGfxFogColor");
+        pr->loc_fog_curve = glGetUniformLocation(program, "uGfxFogCurve");
         if (pr->loc_sh_map_far >= 0) C_ORIG(Uniform1i, pr->loc_sh_map_far, 6);
         if (pr->loc_sh_map >= 0) C_ORIG(Uniform1i, pr->loc_sh_map, 7);
     }
@@ -2140,17 +2163,6 @@ static void hook_UniformMatrix4fv(GLint loc, GLsizei count, GLboolean trans, con
             float to_sh_far[16];
             build_to_shadow_far(val, to_sh_far, 1);
             C_ORIG(UniformMatrix4fv, pr->loc_to_sh_far, 1, GL_FALSE, to_sh_far);
-        }
-    }
-    if (g_sway_on && g_cam_valid && pr->is_persp && g_sway_amp > 0.001f) {
-        ensure_vp();
-        if (g_vp_w >= 400 && g_vp_h >= 240 && (g_max_vp_w < 400 || g_vp_w * 2 >= g_max_vp_w)) {
-            update_sway_mat();
-            if (g_sway_mat_ok) {
-                float smvp[16];
-                mat4_mul(smvp, g_sway_mat, val);
-                C_ORIG(UniformMatrix4fv, loc, 1, GL_FALSE, smvp);
-            }
         }
     }
 }
@@ -2705,9 +2717,248 @@ static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
     }
 }
 
+#define TSWAY_CAP 1024
+#define TSWAY_BK  128
+#define TSWAY_SMP 63
+
+struct TObjRec {
+    GLuint vbo;
+    unsigned long idx;
+    GLsizei count;
+    float org[3];
+    float ema_spd;
+    int conf;
+    int used;
+};
+
+static struct TObjRec g_tobj[2][TSWAY_CAP];
+static int g_tobj_cnt[2] = { 0, 0 };
+static int g_tobj_cur = 0;
+static int g_tobj_head[TSWAY_BK];
+static int g_tobj_next[TSWAY_CAP];
+static uint32_t g_tsway_frame = 0xFFFFFFFFu;
+static float g_ts_smp[TSWAY_SMP][3];
+static int g_ts_smp_cnt = 0;
+static float g_ts_far_smp[TSWAY_SMP][3];
+static int g_ts_far_cnt = 0;
+static float g_ts_cam_d[3] = { 0.0f, 0.0f, 0.0f };
+static int g_ts_cam_ok = 0;
+static GLint g_ts_saved_loc = -1;
+static float g_ts_saved_mvp[16];
+static int g_ts_logs = 0;
+static uint32_t g_ts_last_log_f = 0;
+
+static float ts_med(float a[], int n) {
+    for (int i = 1; i < n; i++) {
+        float v = a[i];
+        int j = i - 1;
+        while (j >= 0 && a[j] > v) { a[j + 1] = a[j]; j--; }
+        a[j + 1] = v;
+    }
+    return a[n / 2];
+}
+
+static unsigned int ts_hash(GLuint vbo, GLsizei count, unsigned long idx) {
+    unsigned int h = (unsigned int)vbo * 2654435761u;
+    h ^= (unsigned int)count * 40503u;
+    h ^= (unsigned int)(idx >> 2);
+    return h & (TSWAY_BK - 1);
+}
+
+static void tsway_begin_frame(void) {
+    int prev = g_tobj_cur;
+    int use_far = (g_ts_far_cnt >= 9);
+    int n = use_far ? g_ts_far_cnt : g_ts_smp_cnt;
+    if (n >= 5) {
+        float ax[TSWAY_SMP], ay[TSWAY_SMP], az[TSWAY_SMP];
+        for (int i = 0; i < n; i++) {
+            ax[i] = use_far ? g_ts_far_smp[i][0] : g_ts_smp[i][0];
+            ay[i] = use_far ? g_ts_far_smp[i][1] : g_ts_smp[i][1];
+            az[i] = use_far ? g_ts_far_smp[i][2] : g_ts_smp[i][2];
+        }
+        float mx = ts_med(ax, n);
+        float my = ts_med(ay, n);
+        float mz = ts_med(az, n);
+        if (mx * mx + my * my + mz * mz < 2500.0f) {
+            g_ts_cam_d[0] = mx; g_ts_cam_d[1] = my; g_ts_cam_d[2] = mz;
+            g_ts_cam_ok = 1;
+        } else {
+            g_ts_cam_d[0] = g_ts_cam_d[1] = g_ts_cam_d[2] = 0.0f;
+            g_ts_cam_ok = 0;
+        }
+    } else {
+        g_ts_cam_d[0] = g_ts_cam_d[1] = g_ts_cam_d[2] = 0.0f;
+        g_ts_cam_ok = 0;
+    }
+
+    for (int i = 0; i < TSWAY_BK; i++) g_tobj_head[i] = -1;
+    int np = g_tobj_cnt[prev];
+    for (int i = 0; i < np; i++) {
+        g_tobj[prev][i].used = 0;
+        unsigned int h = ts_hash(g_tobj[prev][i].vbo, g_tobj[prev][i].count, g_tobj[prev][i].idx);
+        g_tobj_next[i] = g_tobj_head[h];
+        g_tobj_head[h] = i;
+    }
+
+    g_tobj_cur = 1 - prev;
+    g_tobj_cnt[g_tobj_cur] = 0;
+    g_ts_smp_cnt = 0;
+    g_ts_far_cnt = 0;
+    g_tsway_frame = g_frame_id;
+}
+
+static int tsway_apply_before_draw(GLenum mode, GLsizei count, const void *indices) {
+    if (!g_tsway_on || !g_cfg_enabled || g_in_sh_pass || !g_cam_valid || !g_cur_prog) return 0;
+    if (g_tsway_amp <= 0.001f || count < g_tsway_min_cnt) return 0;
+    if (mode != GL_TRIANGLES && mode != GL_TRIANGLE_STRIP) return 0;
+    if (g_vp_w < 400 || g_vp_h < 240 || (g_max_vp_w >= 400 && g_vp_w * 2 < g_max_vp_w)) return 0;
+    struct ProgRec *pr = prog_slot(g_cur_prog);
+    if (!pr || !pr->has_mvp || !pr->is_persp || pr->loc_mvp < 0 || !is_recv_role(pr->role)) return 0;
+    if (pr->loc_pos < 0 || pr->loc_pos >= MAX_ATTR) return 0;
+    GLuint vbo = g_attr[pr->loc_pos].vbo;
+    if (!vbo) return 0;
+    if (gf_abs(g_cam.fx) < 1e-4f || gf_abs(g_cam.fy) < 1e-4f) return 0;
+
+    if (g_tsway_frame != g_frame_id) tsway_begin_frame();
+    int cur = g_tobj_cur;
+    int prev = 1 - cur;
+    if (g_tobj_cnt[cur] >= TSWAY_CAP) return 0;
+
+    float camrel[16];
+    build_camrel(pr->last_mvp, camrel);
+    float org[3] = { camrel[12], camrel[13], camrel[14] };
+    float dist2 = org[0] * org[0] + org[1] * org[1] + org[2] * org[2];
+    if (dist2 > 1e8f) return 0;
+    float dist = gf_sqrt(dist2);
+
+    unsigned long idx_k = (unsigned long)indices;
+    unsigned int h = ts_hash(vbo, count, idx_k);
+    int best_i = -1;
+    float best_d2 = 25.0f;
+    for (int i = g_tobj_head[h]; i >= 0; i = g_tobj_next[i]) {
+        struct TObjRec *pv = &g_tobj[prev][i];
+        if (pv->used || pv->vbo != vbo || pv->count != count || pv->idx != idx_k) continue;
+        float px = pv->org[0] + g_ts_cam_d[0];
+        float py = pv->org[1] + g_ts_cam_d[1];
+        float pz = pv->org[2] + g_ts_cam_d[2];
+        float ex = org[0] - px, ey = org[1] - py, ez = org[2] - pz;
+        float e2 = ex * ex + ey * ey + ez * ez;
+        if (e2 < best_d2) { best_d2 = e2; best_i = i; }
+    }
+
+    int slot = g_tobj_cnt[cur]++;
+    struct TObjRec *rec = &g_tobj[cur][slot];
+    rec->vbo = vbo;
+    rec->idx = idx_k;
+    rec->count = count;
+    rec->org[0] = org[0]; rec->org[1] = org[1]; rec->org[2] = org[2];
+    rec->used = 0;
+
+    if (best_i < 0) {
+        rec->ema_spd = 0.0f;
+        rec->conf = 0;
+        return 0;
+    }
+
+    struct TObjRec *pv = &g_tobj[prev][best_i];
+    pv->used = 1;
+    float dx = org[0] - pv->org[0];
+    float dy = org[1] - pv->org[1];
+    float dz = org[2] - pv->org[2];
+    if (g_ts_smp_cnt < TSWAY_SMP) {
+        g_ts_smp[g_ts_smp_cnt][0] = dx;
+        g_ts_smp[g_ts_smp_cnt][1] = dy;
+        g_ts_smp[g_ts_smp_cnt][2] = dz;
+        g_ts_smp_cnt++;
+    }
+    if (dist > 35.0f && g_ts_far_cnt < TSWAY_SMP) {
+        g_ts_far_smp[g_ts_far_cnt][0] = dx;
+        g_ts_far_smp[g_ts_far_cnt][1] = dy;
+        g_ts_far_smp[g_ts_far_cnt][2] = dz;
+        g_ts_far_cnt++;
+    }
+
+    if (!g_ts_cam_ok) {
+        rec->ema_spd = 0.0f;
+        rec->conf = 0;
+        return 0;
+    }
+
+    float rx = dx - g_ts_cam_d[0];
+    float ry = dy - g_ts_cam_d[1];
+    float rz = dz - g_ts_cam_d[2];
+    float rel_spd = gf_sqrt(rx * rx + ry * ry + rz * rz);
+    if (rel_spd > 0.025f && rel_spd < 4.5f) {
+        rec->conf = (pv->conf + 2 > 12) ? 12 : (pv->conf + 2);
+        rec->ema_spd = pv->ema_spd * 0.78f + rel_spd * 0.22f;
+    } else {
+        rec->conf = (pv->conf > 0) ? (pv->conf - 1) : 0;
+        rec->ema_spd = pv->ema_spd * 0.85f;
+    }
+
+    if (rec->conf < 4 || dist > 160.0f) return 0;
+
+    float c0l2 = camrel[0] * camrel[0] + camrel[1] * camrel[1] + camrel[2] * camrel[2];
+    float c2l2 = camrel[8] * camrel[8] + camrel[9] * camrel[9] + camrel[10] * camrel[10];
+    if (c0l2 < 0.25f || c0l2 > 4.0f || c2l2 < 0.25f || c2l2 > 4.0f) return 0;
+    float col_len = gf_sqrt(c2l2);
+
+    float spd_t = gf_clamp((rec->ema_spd - 0.02f) / 0.35f, 0.0f, 1.0f);
+    float conf_t = gf_clamp((float)(rec->conf - 3) / 6.0f, 0.0f, 1.0f);
+    float w = spd_t * conf_t * gf_clamp(g_tsway_amp, 0.0f, 2.5f);
+    if (w < 0.02f) return 0;
+
+    float t = get_time_sec() * g_tsway_speed;
+    float ph = (org[0] * g_cam.f[0] + org[1] * g_cam.f[1]) * 0.11f;
+    float roll = gf_clamp((0.015f * gf_sin(t * 2.15f + ph) + 0.008f * gf_sin(t * 4.45f + ph * 1.7f)) * w, -0.061f, 0.061f);
+    float bob_z = ((0.016f * gf_sin(t * 5.40f + ph * 1.3f) + 0.008f * gf_sin(t * 11.30f + ph * 2.1f)) * w) / col_len;
+
+    float c = gf_cos(roll), sn = gf_sin(roll);
+    float S[16];
+    memset(S, 0, sizeof(S));
+    if (!g_tsway_axis) {
+        S[0] = c;   S[2] = -sn;
+        S[5] = 1.0f;
+        S[8] = sn;  S[10] = c;
+    } else {
+        S[0] = 1.0f;
+        S[5] = c;   S[6] = -sn;
+        S[9] = sn;  S[10] = c;
+    }
+    S[14] = bob_z;
+    S[15] = 1.0f;
+
+    float smvp[16];
+    mat4_mul(smvp, pr->last_mvp, S);
+    g_ts_saved_loc = pr->loc_mvp;
+    memcpy(g_ts_saved_mvp, pr->last_mvp, sizeof(g_ts_saved_mvp));
+    C_ORIG(UniformMatrix4fv, pr->loc_mvp, 1, GL_FALSE, smvp);
+
+    if (g_ts_logs < 20 && (g_frame_id - g_ts_last_log_f) >= 15) {
+        g_ts_logs++;
+        g_ts_last_log_f = g_frame_id;
+        char tmsg[220];
+        snprintf(tmsg, sizeof(tmsg),
+                 "tsway-hit p=%u r=%d cnt=%d vbo=%u d=%.1f rel=%.3f conf=%d cam=(%.2f,%.2f,%.2f) roll=%.2fdeg",
+                 pr->prog, pr->role, (int)count, vbo, dist, rel_spd, rec->conf,
+                 g_ts_cam_d[0], g_ts_cam_d[1], g_ts_cam_d[2], roll * 57.2958f);
+        glog(tmsg);
+    }
+    return 1;
+}
+
+static void tsway_restore_after_draw(void) {
+    if (g_ts_saved_loc >= 0) {
+        C_ORIG(UniformMatrix4fv, g_ts_saved_loc, 1, GL_FALSE, g_ts_saved_mvp);
+        g_ts_saved_loc = -1;
+    }
+}
+
 static void hook_DrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) {
     record_draw(1, mode, count, type, 0, indices);
+    int swayed = tsway_apply_before_draw(mode, count, indices);
     C_ORIG(DrawElements, mode, count, type, indices);
+    if (swayed) tsway_restore_after_draw();
 }
 static void hook_DrawArrays(GLenum mode, GLint first, GLsizei count) {
     record_draw(0, mode, count, 0, first, NULL);
