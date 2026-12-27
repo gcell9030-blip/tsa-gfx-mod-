@@ -134,6 +134,7 @@ static int g_sh_cast_skin = 1;
 static int g_sh_cast_alpha = 1;
 static float g_sh_poly_f = 3.5f;
 static float g_sh_poly_u = 6.0f;
+static float g_sh_bias_scale = 1.0f;
 static int g_sh_size = 1024;
 static float g_sh_range = 65.0f;
 static float g_sh_depth = 140.0f;
@@ -499,6 +500,7 @@ static void load_cfg(void) {
             else if (strcmp(k, "shadow_cast_alpha") == 0) g_sh_cast_alpha = atoi(v) != 0;
             else if (strcmp(k, "shadow_poly_f") == 0) g_sh_poly_f = strtof(v, NULL);
             else if (strcmp(k, "shadow_poly_u") == 0) g_sh_poly_u = strtof(v, NULL);
+            else if (strcmp(k, "shadow_bias_scale") == 0) g_sh_bias_scale = strtof(v, NULL);
             else if (strcmp(k, "shadow_size") == 0) g_sh_size = atoi(v);
             else if (strcmp(k, "shadow_range") == 0) g_sh_range = strtof(v, NULL);
             else if (strcmp(k, "shadow_depth") == 0) g_sh_depth = strtof(v, NULL);
@@ -527,7 +529,7 @@ static void load_cfg(void) {
     build_light_mat();
     char msg[240];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.8 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.8-st mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sun_dir[0], g_sun_dir[1], g_sun_dir[2]);
     glog(msg);
@@ -742,14 +744,48 @@ static char *inject_vs_shadow(const char *name, const char *src, size_t len) {
     return out;
 }
 
+static char *prepend_fs_deriv_ext(char *code) {
+    if (!code) return NULL;
+    if (strstr(code, "GL_OES_standard_derivatives")) return code;
+    const char *ext =
+        "#ifdef GL_OES_standard_derivatives\n"
+        "#extension GL_OES_standard_derivatives : enable\n"
+        "#endif\n";
+    size_t elen = strlen(ext);
+    size_t clen = strlen(code);
+    size_t pos = 0, ins = 0;
+    while (code[pos]) {
+        while (code[pos] == ' ' || code[pos] == '\t' || code[pos] == '\r' || code[pos] == '\n') pos++;
+        if (code[pos] == '/' && code[pos + 1] == '/') {
+            while (code[pos] && code[pos] != '\n') pos++;
+            continue;
+        }
+        if (code[pos] == '/' && code[pos + 1] == '*') {
+            pos += 2;
+            while (code[pos] && !(code[pos] == '*' && code[pos + 1] == '/')) pos++;
+            if (code[pos]) pos += 2;
+            continue;
+        }
+        break;
+    }
+    if (strncmp(code + pos, "#version", 8) == 0) {
+        const char *nl = strchr(code + pos, '\n');
+        ins = nl ? (size_t)(nl - code) + 1 : clen;
+    }
+    char *res = (char *)malloc(clen + elen + 1);
+    if (!res) return code;
+    memcpy(res, code, ins);
+    memcpy(res + ins, ext, elen);
+    memcpy(res + ins + elen, code + ins, clen - ins + 1);
+    free(code);
+    return res;
+}
+
 static char *inject_fs_shadow(const char *src, size_t len) {
     const char *mp = find_main_def(src);
     if (!mp) return NULL;
     const char *decl =
-        "\n#ifdef GL_OES_standard_derivatives\n"
-        "#extension GL_OES_standard_derivatives : enable\n"
-        "#endif\n"
-        "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+        "\n#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
         "#define GFX_HP highp\n"
         "#else\n"
         "#define GFX_HP mediump\n"
@@ -767,22 +803,28 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "  return (refD > sd) ? 0.0 : 1.0;\n"
         "}\n"
         "lowp float gfxShadow(){\n"
-        "  if (uGfxShadowOn < 0.5) return 1.0;\n"
         "  GFX_HP vec3 sp = vGfxShadowPos;\n"
-        "  if (sp.x <= 0.004 || sp.x >= 0.996 || sp.y <= 0.004 || sp.y >= 0.996 || sp.z <= 0.001 || sp.z >= 0.999) return 1.0;\n"
-        "  GFX_HP float slopeB = 0.0;\n"
-        "#ifdef GL_OES_standard_derivatives\n"
-        "  GFX_HP float dzx = abs(dFdx(sp.z));\n"
-        "  GFX_HP float dzy = abs(dFdy(sp.z));\n"
-        "  slopeB = clamp((dzx + dzy) * 1.25, 0.0, 0.010);\n"
+        "  GFX_HP vec2 dz = vec2(0.0);\n"
+        "#if defined(GL_OES_standard_derivatives) && defined(GL_FRAGMENT_PRECISION_HIGH)\n"
+        "  GFX_HP vec3 dpx = dFdx(sp);\n"
+        "  GFX_HP vec3 dpy = dFdy(sp);\n"
+        "  GFX_HP float det = dpx.x * dpy.y - dpx.y * dpy.x;\n"
+        "  if (abs(det) > 1e-10) {\n"
+        "    GFX_HP float inv = 1.0 / det;\n"
+        "    dz = vec2(dpy.y * dpx.z - dpx.y * dpy.z, -dpy.x * dpx.z + dpx.x * dpy.z) * inv;\n"
+        "    dz = clamp(dz, vec2(-4.0), vec2(4.0));\n"
+        "  }\n"
         "#endif\n"
-        "  GFX_HP float refD = sp.z - max(uGfxBias, slopeB);\n"
-        "  GFX_HP float o = uGfxTexel * 1.25;\n"
+        "  if (uGfxShadowOn < 0.5) return 1.0;\n"
+        "  if (sp.x <= 0.004 || sp.x >= 0.996 || sp.y <= 0.004 || sp.y >= 0.996 || sp.z <= 0.001 || sp.z >= 0.999) return 1.0;\n"
+        "  GFX_HP float slopeB = clamp((abs(dz.x) + abs(dz.y)) * uGfxTexel * 0.55, 0.0, 0.0020);\n"
+        "  GFX_HP float refD = sp.z - (uGfxBias + slopeB);\n"
+        "  GFX_HP float o = uGfxTexel * 0.90;\n"
         "  GFX_HP float lit = gfxTap(sp.xy, refD)\n"
-        "    + gfxTap(sp.xy + vec2(o, o), refD)\n"
-        "    + gfxTap(sp.xy + vec2(-o, o), refD)\n"
-        "    + gfxTap(sp.xy + vec2(o, -o), refD)\n"
-        "    + gfxTap(sp.xy + vec2(-o, -o), refD);\n"
+        "    + gfxTap(sp.xy + vec2(o, o), refD + clamp(dot(vec2(o, o), dz), -0.0025, 0.0025))\n"
+        "    + gfxTap(sp.xy + vec2(-o, o), refD + clamp(dot(vec2(-o, o), dz), -0.0025, 0.0025))\n"
+        "    + gfxTap(sp.xy + vec2(o, -o), refD + clamp(dot(vec2(o, -o), dz), -0.0025, 0.0025))\n"
+        "    + gfxTap(sp.xy + vec2(-o, -o), refD + clamp(dot(vec2(-o, -o), dz), -0.0025, 0.0025));\n"
         "  lit *= 0.2;\n"
         "  GFX_HP float ex = min(sp.x, 1.0 - sp.x);\n"
         "  GFX_HP float ey = min(sp.y, 1.0 - sp.y);\n"
@@ -840,7 +882,7 @@ static char *inject_fs_shadow(const char *src, size_t len) {
     memcpy(out + w, src + p1 + 9, len - (p1 + 9)); w += len - (p1 + 9);
     memcpy(out + w, wrap, wlen); w += wlen;
     out[w] = '\0';
-    return out;
+    return prepend_fs_deriv_ext(out);
 }
 
 static struct ShRec *sh_slot(GLuint id) {
@@ -1111,19 +1153,20 @@ static int update_dp(GLsizei count, GLint first, const void *indices,
 }
 
 static float eff_sh_bias(void) {
-    float sz = gf_clamp(gf_abs(g_sun_dir[2]), 0.14f, 1.0f);
+    float sz = gf_clamp(gf_abs(g_sun_dir[2]), 0.06f, 1.0f);
     float s2 = gf_clamp(1.0f - sz * sz, 0.0f, 1.0f);
     float r = 0.0f;
     if (s2 > 1e-6f) {
         r = 0.5f;
         for (int i = 0; i < 6; i++) r = 0.5f * (r + s2 / r);
     }
-    float tan_th = gf_clamp(r / sz, 0.0f, 3.8f);
+    float tan_th = gf_clamp(r / sz, 0.0f, 4.5f);
     float texel_w = (2.0f * g_sh_range) / (float)(g_sh_size > 0 ? g_sh_size : 1024);
-    float slope_m = texel_w * (1.40f + 2.60f * tan_th);
-    float pad_m = g_sh_bias * 120.0f;
+    float slope_m = texel_w * (0.35f + 0.15f * tan_th);
+    float pad_m = g_sh_bias * 40.0f;
     float dep = (g_sh_depth > 1.0f) ? g_sh_depth : 160.0f;
-    return gf_clamp((slope_m + pad_m) / dep, 0.0006f, 0.035f);
+    float bscale = gf_clamp(g_sh_bias_scale, 0.05f, 4.0f);
+    return gf_clamp(((slope_m + pad_m) * bscale) / dep, 0.00012f, 0.008f);
 }
 
 static void apply_live_sun(void) {
@@ -1138,15 +1181,16 @@ static void apply_live_sun(void) {
                 flipped ^= 1;
             }
             float eff_str = g_sh_str;
-            if (s[2] < 0.18f) {
-                float t = gf_clamp((s[2] - 0.02f) / 0.16f, 0.0f, 1.0f);
-                eff_str = g_sh_str * (0.35f + 0.65f * t);
+            if (s[2] < 0.15f) {
+                float t = gf_clamp((s[2] - 0.02f) / 0.13f, 0.0f, 1.0f);
+                eff_str = g_sh_str * (0.25f + 0.75f * t);
             }
             g_eff_sh_str = eff_str;
             if (s[2] > 0.02f) {
                 float use_s[3] = { s[0], s[1], s[2] };
-                if (use_s[2] < 0.22f) { use_s[2] = 0.22f; gf_norm3(use_s); }
-                if (gf_dot3(use_s, g_sun_dir) < 0.99995f) {
+                if (use_s[2] < 0.06f) { use_s[2] = 0.06f; gf_norm3(use_s); }
+                if (gf_dot3(use_s, g_sun_dir) < 0.999999f ||
+                    gf_abs(use_s[0] - g_sun_dir[0]) + gf_abs(use_s[1] - g_sun_dir[1]) + gf_abs(use_s[2] - g_sun_dir[2]) > 0.0005f) {
                     g_sun_dir[0] = use_s[0];
                     g_sun_dir[1] = use_s[1];
                     g_sun_dir[2] = use_s[2];
