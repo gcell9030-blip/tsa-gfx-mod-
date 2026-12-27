@@ -723,7 +723,7 @@ static void load_cfg(void) {
     }
     char msg[600];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.27 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fxc=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.28 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fxc=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_far_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sh_poly_f, g_sh_poly_u, g_sh_obj_dp, g_sh_exact_prev, g_sh_fix_cam,
              g_fog_on, g_fog_start, g_fog_end, g_fog_density, g_fog_curve,
@@ -1545,18 +1545,23 @@ static void build_prev_table(struct PrevRec *dst, int *bk, int *cnt_out, int *rd
     *rdy_out = (cnt > 0);
 }
 
-static const struct PrevRec *lookup_prev_rec(
+static const struct PrevRec *lookup_prev_rec_ex(
     const struct PrevRec *tbl, const int *bk, int ready,
     GLsizei count, GLint first, const void *indices,
     GLuint vbo, GLuint ebo, const void *pos_ptr, int role,
     const float org_now[3], const float cr_now[16],
-    float out_dp[3], float *out_dr) {
+    const float *hint_dp, int strict_dup,
+    float out_dp[3], float *out_dr, int *out_mcnt) {
+    if (out_mcnt) *out_mcnt = 0;
     if (!ready) return NULL;
     uint32_t h = prev_hash(vbo, ebo, count, first, indices, pos_ptr, role);
     const struct PrevRec *best = NULL;
     int m_cnt = 0;
-    float best_d2 = 1e30f;
+    float best_d2 = 1e30f, second_d2 = 1e30f;
     float bdx = 0.0f, bdy = 0.0f, bdz = 0.0f;
+    float hx = hint_dp ? hint_dp[0] : 0.0f;
+    float hy = hint_dp ? hint_dp[1] : 0.0f;
+    float hz = hint_dp ? hint_dp[2] : 0.0f;
     for (int p = bk[h]; p >= 0; p = tbl[p].next) {
         const struct PrevRec *q = &tbl[p];
         if (q->role != role || q->vbo != vbo || q->ebo != ebo || q->count != count ||
@@ -1565,17 +1570,27 @@ static const struct PrevRec *lookup_prev_rec(
         float dx = q->org[0] - org_now[0];
         float dy = q->org[1] - org_now[1];
         float dz = q->org[2] - org_now[2];
-        float d2 = dx * dx + dy * dy + dz * dz;
+        float ex = dx - hx, ey = dy - hy, ez = dz - hz;
+        float d2 = ex * ex + ey * ey + ez * ez;
         if (d2 < best_d2) {
+            second_d2 = best_d2;
             best_d2 = d2;
             best = q;
             bdx = dx; bdy = dy; bdz = dz;
+        } else if (d2 < second_d2) {
+            second_d2 = d2;
         }
     }
+    if (out_mcnt) *out_mcnt = m_cnt;
     if (!best) return NULL;
-    float org_d2 = org_now[0]*org_now[0] + org_now[1]*org_now[1] + org_now[2]*org_now[2];
-    float d2_cap = (m_cnt == 1) ? ((org_d2 * 0.16f > 400.0f) ? (org_d2 * 0.16f) : 400.0f) : 100.0f;
-    if (best_d2 >= d2_cap) return NULL;
+    if (strict_dup && m_cnt > 1) return NULL;
+    float real_d2 = bdx * bdx + bdy * bdy + bdz * bdz;
+    if (real_d2 > 256.0f) return NULL;
+    if (m_cnt > 1) {
+        if (!hint_dp) return NULL;
+        if (best_d2 > 2.25f) return NULL;
+        if (second_d2 < best_d2 * 4.0f + 0.25f) return NULL;
+    }
     float col_sc = gf_abs(cr_now[0]) + gf_abs(cr_now[1]) + gf_abs(cr_now[2]);
     if (col_sc < 1.0f) col_sc = 1.0f;
     float dr = 0.0f;
@@ -1585,10 +1600,21 @@ static const struct PrevRec *lookup_prev_rec(
             if (d > dr) dr = d;
         }
     }
-    if (dr > ((m_cnt == 1) ? 0.85f : 0.45f)) return NULL;
+    if (dr > ((m_cnt == 1) ? 0.06f : 0.03f)) return NULL;
     if (out_dp) { out_dp[0] = bdx; out_dp[1] = bdy; out_dp[2] = bdz; }
     if (out_dr) *out_dr = dr;
     return best;
+}
+
+static const struct PrevRec *lookup_prev_rec(
+    const struct PrevRec *tbl, const int *bk, int ready,
+    GLsizei count, GLint first, const void *indices,
+    GLuint vbo, GLuint ebo, const void *pos_ptr, int role,
+    const float org_now[3], const float cr_now[16],
+    float out_dp[3], float *out_dr) {
+    return lookup_prev_rec_ex(tbl, bk, ready, count, first, indices,
+                              vbo, ebo, pos_ptr, role, org_now, cr_now,
+                              NULL, 1, out_dp, out_dr, NULL);
 }
 
 static void update_dp_mode(void) {
@@ -1967,10 +1993,10 @@ static void recompute_dp_vel_clean(void) {
         if (!r->valid || r->role != ROLE_WORLD) continue;
         float dp[3] = {0.0f, 0.0f, 0.0f};
         float dr = 0.0f;
-        const struct PrevRec *q = lookup_prev_rec(
+        const struct PrevRec *q = lookup_prev_rec_ex(
             g_prev, g_prev_bk, g_prev_ready,
             r->count, r->first, r->indices, r->vbo, r->ebo, r->pos_ptr, r->role,
-            r->camrel_org, r->camrel, dp, &dr);
+            r->camrel_org, r->camrel, NULL, 1, dp, &dr, NULL);
         if (!q || dr > 0.003f) continue;
         if (gf_abs(dp[0]) < 6.0f && gf_abs(dp[1]) < 6.0f && gf_abs(dp[2]) < 6.0f) {
             g_dp_smp[g_dp_smp_cnt][0] = dp[0];
@@ -2414,6 +2440,10 @@ static void run_shadow_pass(void) {
     float sv_odp_maxd = g_st_odp_maxd, sv_odp_maxdr = g_st_odp_maxdr;
     if (g_sh_obj_dp) {
         update_dp_mode();
+        if (g_dp_smp_cnt < 2 && g_dp_locked &&
+            gf_abs(g_sh_dp[0]) < 16.0f && gf_abs(g_sh_dp[1]) < 16.0f && gf_abs(g_sh_dp[2]) < 16.0f) {
+            g_dp_vel[0] = g_sh_dp[0]; g_dp_vel[1] = g_sh_dp[1]; g_dp_vel[2] = g_sh_dp[2];
+        }
     } else if (g_dp_cand_cnt > 0 && gf_abs(g_sh_dp[0]) < 4.0f &&
                gf_abs(g_sh_dp[1]) < 4.0f && gf_abs(g_sh_dp[2]) < 4.0f) {
         g_dp_vel[0] = g_sh_dp[0]; g_dp_vel[1] = g_sh_dp[1]; g_dp_vel[2] = g_sh_dp[2];
@@ -3967,18 +3997,43 @@ static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
         glUniformMatrix3fv(pr->loc_nmat, 1, GL_FALSE, nmat_d);
     }
     if (g_sh_dp_on && g_sh_obj_dp) {
-        float dp_use[3] = { g_dp_vel[0], g_dp_vel[1], g_dp_vel[2] };
+        if (pr->role == ROLE_WORLD) {
+            update_dp(count, first, indices, r->vbo, r->ebo, a->ptr, r->camrel_org);
+        }
+        float cam_dp[3] = {
+            g_dp_locked ? g_sh_dp[0] : g_dp_vel[0],
+            g_dp_locked ? g_sh_dp[1] : g_dp_vel[1],
+            g_dp_locked ? g_sh_dp[2] : g_dp_vel[2]
+        };
+        if (gf_abs(cam_dp[0]) > 16.0f || gf_abs(cam_dp[1]) > 16.0f || gf_abs(cam_dp[2]) > 16.0f) {
+            cam_dp[0] = cam_dp[1] = cam_dp[2] = 0.0f;
+        }
+        float dp_use[3] = { cam_dp[0], cam_dp[1], cam_dp[2] };
         float dr_n = 0.0f;
-        const struct PrevRec *qn = lookup_prev_rec(
+        int mc_n = 0;
+        const struct PrevRec *qn = lookup_prev_rec_ex(
             g_prev, g_prev_bk, g_prev_ready,
             count, first, indices, r->vbo, r->ebo, a->ptr, r->role,
-            r->camrel_org, camrel, dp_use, &dr_n);
+            r->camrel_org, camrel, cam_dp, 0, dp_use, &dr_n, &mc_n);
         if (qn) {
             g_st_odp_hit++;
             float dd = gf_sqrt(dp_use[0]*dp_use[0] + dp_use[1]*dp_use[1] + dp_use[2]*dp_use[2]);
             if (dd > g_st_odp_maxd) g_st_odp_maxd = dd;
             if (dr_n > g_st_odp_maxdr) g_st_odp_maxdr = dr_n;
-            if (pr->role == ROLE_WORLD && dr_n < 0.002f && g_dp_smp_cnt < 64 &&
+            static int s_odp_bad_logs = 0;
+            if (s_odp_bad_logs < 12 && g_dp_locked && g_frame_id >= 15u) {
+                float ex = dp_use[0] - cam_dp[0], ey = dp_use[1] - cam_dp[1], ez = dp_use[2] - cam_dp[2];
+                if (ex * ex + ey * ey + ez * ez > 0.25f) {
+                    s_odp_bad_logs++;
+                    char ob[220];
+                    snprintf(ob, sizeof(ob), "odp-bad f=%u r=%d mc=%d v=%u cnt=%d dr=%.4f dp=(%.2f,%.2f,%.2f) cam=(%.2f,%.2f,%.2f) org=(%.1f,%.1f,%.1f)",
+                             g_frame_id, r->role, mc_n, r->vbo, (int)count, dr_n,
+                             dp_use[0], dp_use[1], dp_use[2], cam_dp[0], cam_dp[1], cam_dp[2],
+                             r->camrel_org[0], r->camrel_org[1], r->camrel_org[2]);
+                    glog(ob);
+                }
+            }
+            if (pr->role == ROLE_WORLD && mc_n == 1 && dr_n < 0.002f && g_dp_smp_cnt < 64 &&
                 gf_abs(dp_use[0]) < 16.0f && gf_abs(dp_use[1]) < 16.0f && gf_abs(dp_use[2]) < 16.0f) {
                 g_dp_smp[g_dp_smp_cnt][0] = dp_use[0];
                 g_dp_smp[g_dp_smp_cnt][1] = dp_use[1];
@@ -3993,10 +4048,10 @@ static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
             if (gf_abs(dp_use[0]) > 16.0f || gf_abs(dp_use[1]) > 16.0f || gf_abs(dp_use[2]) > 16.0f) {
                 dp_use[0] = dp_use[1] = dp_use[2] = 0.0f;
             }
-            if (qn && g_sh_exact_prev &&
-                gf_abs(qn->camrel[12] - camrel[12]) < 25.0f &&
-                gf_abs(qn->camrel[13] - camrel[13]) < 25.0f &&
-                gf_abs(qn->camrel[14] - camrel[14]) < 25.0f) {
+            if (qn && g_sh_exact_prev && mc_n == 1 && dr_n <= 0.01f &&
+                gf_abs(qn->camrel[12] - camrel[12]) < 16.0f &&
+                gf_abs(qn->camrel[13] - camrel[13]) < 16.0f &&
+                gf_abs(qn->camrel[14] - camrel[14]) < 16.0f) {
                 memcpy(cr_sh, qn->camrel, sizeof(cr_sh));
             } else {
                 memcpy(cr_sh, camrel, sizeof(cr_sh));
@@ -4015,20 +4070,22 @@ static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
             C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
         }
         if (pr->loc_to_sh_far >= 0 && g_sh_far_on && g_sh_far_ready) {
-            float dp_f[3] = { dp_use[0], dp_use[1], dp_use[2] };
-            const struct PrevRec *qf = lookup_prev_rec(
+            float dp_f[3] = { cam_dp[0], cam_dp[1], cam_dp[2] };
+            float dr_f = 0.0f;
+            int mc_f = 0;
+            const struct PrevRec *qf = lookup_prev_rec_ex(
                 g_prev_far, g_prev_far_bk, g_prev_far_ready,
                 count, first, indices, r->vbo, r->ebo, a->ptr, r->role,
-                r->camrel_org, camrel, dp_f, NULL);
+                r->camrel_org, camrel, NULL, 1, dp_f, &dr_f, &mc_f);
             if (qf) g_st_odp_fhit++; else g_st_odp_fmiss++;
             float cr_f[16], ts_f[16];
             if (gf_abs(dp_f[0]) > 16.0f || gf_abs(dp_f[1]) > 16.0f || gf_abs(dp_f[2]) > 16.0f) {
                 dp_f[0] = dp_f[1] = dp_f[2] = 0.0f;
             }
-            if (qf && g_sh_exact_prev &&
-                gf_abs(qf->camrel[12] - camrel[12]) < 25.0f &&
-                gf_abs(qf->camrel[13] - camrel[13]) < 25.0f &&
-                gf_abs(qf->camrel[14] - camrel[14]) < 25.0f) {
+            if (qf && g_sh_exact_prev && mc_f == 1 && dr_f <= 0.01f &&
+                gf_abs(qf->camrel[12] - camrel[12]) < 16.0f &&
+                gf_abs(qf->camrel[13] - camrel[13]) < 16.0f &&
+                gf_abs(qf->camrel[14] - camrel[14]) < 16.0f) {
                 memcpy(cr_f, qf->camrel, sizeof(cr_f));
             } else {
                 memcpy(cr_f, camrel, sizeof(cr_f));
@@ -4065,9 +4122,12 @@ static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
         if (g_sh_dp_on && dp_chg && pr->loc_to_sh_far >= 0 && g_sh_far_on && g_sh_far_ready) {
             float cr_f[16], ts_f[16];
             memcpy(cr_f, camrel, sizeof(cr_f));
-            cr_f[12] += g_sh_dp[0] - g_sh_far_ren_center[0];
-            cr_f[13] += g_sh_dp[1] - g_sh_far_ren_center[1];
-            cr_f[14] += g_sh_dp[2] - g_sh_far_ren_center[2];
+            float dpx = g_sh_dp[0] < -16.0f ? -16.0f : (g_sh_dp[0] > 16.0f ? 16.0f : g_sh_dp[0]);
+            float dpy = g_sh_dp[1] < -16.0f ? -16.0f : (g_sh_dp[1] > 16.0f ? 16.0f : g_sh_dp[1]);
+            float dpz = g_sh_dp[2] < -16.0f ? -16.0f : (g_sh_dp[2] > 16.0f ? 16.0f : g_sh_dp[2]);
+            cr_f[12] += dpx - g_sh_far_ren_center[0];
+            cr_f[13] += dpy - g_sh_far_ren_center[1];
+            cr_f[14] += dpz - g_sh_far_ren_center[2];
             mat4_mul(ts_f, g_sh_far_ren_lmat, cr_f);
             C_ORIG(UniformMatrix4fv, pr->loc_to_sh_far, 1, GL_FALSE, ts_f);
         }
