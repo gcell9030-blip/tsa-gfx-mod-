@@ -171,9 +171,10 @@ static float g_sh_lift = 0.00f;
 static int g_sh_skip_alpha_nocut = 0;
 static int g_sh_obj_dp = 1;
 static int g_sh_exact_prev = 1;
-static float g_spec_str = 0.48f;
+static int g_sh_fix_cam = 1;
+static float g_spec_str = 0.00f;
 static float g_spec_gloss = 0.55f;
-static float g_fres_str = 0.22f;
+static float g_fres_str = 0.00f;
 static float g_ice_grade = 0.00f;
 static float g_brightness = 1.00f;
 static float g_contrast = 1.06f;
@@ -349,6 +350,8 @@ struct DrawRec {
     GLuint tex0;
     float camrel_org[3];
     float camrel[16];
+    float mvp[16];
+    int has_mvp;
     float light_mvp[16];
 };
 static struct DrawRec g_rec[REC_CAP];
@@ -512,17 +515,20 @@ static void build_light_mat(void) {
     g_sh_far_dirty = 1;
     g_sun_ver++;
 }
-static void build_camrel(const float mvp[16], float camrel[16]) {
-    float ifx = 1.0f / g_cam.fx, ify = 1.0f / g_cam.fy;
+static void build_camrel_ex(const struct CamBasis *cb, const float mvp[16], float camrel[16]) {
+    float ifx = 1.0f / cb->fx, ify = 1.0f / cb->fy;
     for (int c = 0; c < 4; c++) {
         float e0 = mvp[c * 4 + 0] * ifx;
         float e1 = mvp[c * 4 + 1] * ify;
         float e2 = mvp[c * 4 + 3];
-        camrel[c * 4 + 0] = g_cam.r[0] * e0 + g_cam.u[0] * e1 + g_cam.f[0] * e2;
-        camrel[c * 4 + 1] = g_cam.r[1] * e0 + g_cam.u[1] * e1 + g_cam.f[1] * e2;
-        camrel[c * 4 + 2] = g_cam.r[2] * e0 + g_cam.u[2] * e1 + g_cam.f[2] * e2;
+        camrel[c * 4 + 0] = cb->r[0] * e0 + cb->u[0] * e1 + cb->f[0] * e2;
+        camrel[c * 4 + 1] = cb->r[1] * e0 + cb->u[1] * e1 + cb->f[1] * e2;
+        camrel[c * 4 + 2] = cb->r[2] * e0 + cb->u[2] * e1 + cb->f[2] * e2;
         camrel[c * 4 + 3] = (c == 3) ? 1.0f : 0.0f;
     }
+}
+static void build_camrel(const float mvp[16], float camrel[16]) {
+    build_camrel_ex(&g_cam, mvp, camrel);
 }
 static void build_nmat_from_camrel(const float cr[16], float nmat[9]) {
     for (int c = 0; c < 3; c++) {
@@ -648,6 +654,7 @@ static void load_cfg(void) {
             else if (strcmp(k, "shadow_skip_alpha_nocut") == 0) g_sh_skip_alpha_nocut = atoi(v) != 0;
             else if (strcmp(k, "shadow_obj_dp") == 0) g_sh_obj_dp = atoi(v) != 0;
             else if (strcmp(k, "shadow_exact_prev") == 0) g_sh_exact_prev = atoi(v) != 0;
+            else if (strcmp(k, "shadow_fix_cam") == 0) g_sh_fix_cam = atoi(v) != 0;
             else if (strcmp(k, "spec_str") == 0) g_spec_str = strtof(v, NULL);
             else if (strcmp(k, "spec_gloss") == 0) g_spec_gloss = strtof(v, NULL);
             else if (strcmp(k, "fresnel_str") == 0) g_fres_str = strtof(v, NULL);
@@ -702,11 +709,11 @@ static void load_cfg(void) {
         struct stat st_cfg;
         if (stat(CFG_PATH, &st_cfg) == 0) g_cfg_mtime = st_cfg.st_mtime;
     }
-    char msg[560];
+    char msg[600];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.16 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.17 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fxc=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_far_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
-             g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sh_poly_f, g_sh_poly_u, g_sh_obj_dp, g_sh_exact_prev,
+             g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sh_poly_f, g_sh_poly_u, g_sh_obj_dp, g_sh_exact_prev, g_sh_fix_cam,
              g_fog_on, g_fog_start, g_fog_end, g_fog_density, g_fog_curve,
              g_tsway_on, g_tsway_amp, g_tsway_speed, g_tsway_min_cnt, g_tsway_axis,
              g_msaa, g_aniso,
@@ -1145,47 +1152,6 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "      lowp vec3 sunWarm = mix(vec3(1.07, 0.96, 0.84), vec3(1.02, 1.01, 0.98), smoothstep(0.18, 0.70, sunElev));\n"
         "      col *= mix(vec3(1.0), sunWarm, gfxs * giStr * 0.25);\n"
         "    }\n"
-        "    if (gl_FragColor.a > 0.02 && (uGfxReflFx.x > 0.005 || uGfxReflFx.z > 0.005)) {\n"
-        "      mediump float nLen2 = dot(vGfxWNorm, vGfxWNorm);\n"
-        "      if (nLen2 > 1e-4) {\n"
-        "        mediump vec3 wN = vGfxWNorm / sqrt(nLen2);\n"
-        "        mediump vec3 V = -vDir;\n"
-        "        mediump float NdotV = clamp(dot(wN, V), 0.0, 1.0);\n"
-        "        mediump float NdotL = clamp(dot(wN, uGfxSunDir), 0.0, 1.0);\n"
-        "        mediump float gEx = baseCol.g - max(baseCol.r, baseCol.b) * 0.90;\n"
-        "        mediump float foliage = smoothstep(0.02, 0.11, gEx) * smoothstep(0.07, 0.30, baseCol.g);\n"
-        "        mediump float dirt = smoothstep(0.06, 0.18, baseCol.r - baseCol.b) * smoothstep(0.02, 0.14, baseCol.g - baseCol.b) * (1.0 - smoothstep(0.12, 0.30, baseCol.r - baseCol.g)) * (1.0 - smoothstep(0.32, 0.56, shLum));\n"
-        "        mediump float glossM = clamp((1.0 - 0.92 * foliage) * (1.0 - 0.68 * dirt), 0.05, 1.0);\n"
-        "        mediump float distF = 1.0 - smoothstep(140.0, 480.0, vGfxFogDist);\n"
-        "        mediump float litVis = smoothstep(0.15, 0.85, gfxs) * smoothstep(0.0, 0.25, NdotL);\n"
-        "        mediump float envW = glossM * distF * dayF * gl_FragColor.a;\n"
-        "        mediump vec3 hVec = uGfxSunDir + V;\n"
-        "        mediump float hLen2 = dot(hVec, hVec);\n"
-        "        mediump vec3 H = (hLen2 > 1e-4) ? (hVec / sqrt(hLen2)) : uGfxSunDir;\n"
-        "        mediump float ndh = clamp(dot(wN, H), 0.0, 1.0);\n"
-        "        mediump float ndh2 = ndh * ndh;\n"
-        "        mediump float ndh4 = ndh2 * ndh2;\n"
-        "        mediump float ndh8 = ndh4 * ndh4;\n"
-        "        mediump float ndh16 = ndh8 * ndh8;\n"
-        "        mediump float ndh32 = ndh16 * ndh16;\n"
-        "        mediump float ndh64 = ndh32 * ndh32;\n"
-        "        mediump float spTight = mix(ndh16, ndh64, clamp(uGfxReflFx.y, 0.0, 1.0));\n"
-        "        lowp vec3 sunSpecCol = mix(vec3(1.00, 0.90, 0.72), vec3(1.00, 0.99, 0.96), smoothstep(0.18, 0.68, sunElev));\n"
-        "        mediump float spAmt = (spTight + ndh8 * 0.14) * uGfxReflFx.x * envW * litVis;\n"
-        "        col += sunSpecCol * min(spAmt * 0.50, 0.45);\n"
-        "        mediump float omv = 1.0 - NdotV;\n"
-        "        mediump float omv2 = omv * omv;\n"
-        "        mediump float fres = 0.04 + 0.96 * (omv2 * omv2 * omv);\n"
-        "        mediump vec3 R = reflect(vDir, wN);\n"
-        "        mediump float upR = clamp(R.z, -1.0, 1.0);\n"
-        "        lowp vec3 skyHor = mix(vec3(0.95, 0.86, 0.78), vec3(0.84, 0.90, 0.98), smoothstep(0.14, 0.55, sunElev));\n"
-        "        lowp vec3 skyZen = vec3(0.46, 0.66, 0.94);\n"
-        "        lowp vec3 skyEnv = mix(skyHor, skyZen, smoothstep(0.0, 0.65, max(upR, 0.0)));\n"
-        "        mediump float skyOpen = smoothstep(-0.15, 0.35, wN.z) * mix(0.18, 1.0, gfxs);\n"
-        "        mediump float rfAmt = uGfxReflFx.z * envW * fres * skyOpen * 0.16;\n"
-        "        col += skyEnv * min(rfAmt, 0.10);\n"
-        "      }\n"
-        "    }\n"
         "    if (uGfxReflFx.w > 0.01 && gl_FragColor.a > 0.004) {\n"
         "      mediump float ig = uGfxReflFx.w * dayF;\n"
         "      mediump float gl = dot(col, vec3(0.299, 0.587, 0.114));\n"
@@ -1517,6 +1483,7 @@ static uint32_t g_st_odp_fhit = 0, g_st_odp_fmiss = 0;
 static float g_st_odp_maxd = 0.0f;
 static float g_st_odp_maxdr = 0.0f;
 static int g_cam_lag_logs = 0;
+static int g_wld_cam_logs = 0;
 
 static uint32_t prev_hash(GLuint vbo, GLuint ebo, GLsizei count, GLint first,
                           const void *indices, const void *pos_ptr, int role) {
@@ -1581,7 +1548,8 @@ static const struct PrevRec *lookup_prev_rec(
         }
     }
     if (!best) return NULL;
-    float d2_cap = (m_cnt == 1) ? 400.0f : 64.0f;
+    float org_d2 = org_now[0]*org_now[0] + org_now[1]*org_now[1] + org_now[2]*org_now[2];
+    float d2_cap = (m_cnt == 1) ? ((org_d2 * 0.16f > 400.0f) ? (org_d2 * 0.16f) : 400.0f) : 100.0f;
     if (best_d2 >= d2_cap) return NULL;
     float col_sc = gf_abs(cr_now[0]) + gf_abs(cr_now[1]) + gf_abs(cr_now[2]);
     if (col_sc < 1.0f) col_sc = 1.0f;
@@ -1592,7 +1560,7 @@ static const struct PrevRec *lookup_prev_rec(
             if (d > dr) dr = d;
         }
     }
-    if (dr > 0.25f) return NULL;
+    if (dr > 0.45f) return NULL;
     if (out_dp) { out_dp[0] = bdx; out_dp[1] = bdy; out_dp[2] = bdz; }
     if (out_dr) *out_dr = dr;
     return best;
@@ -1875,10 +1843,174 @@ static uint32_t draw_shadow_records(const float center[3], const float lmat[16],
     return played;
 }
 
+#define WREF_CAP 64
+#define WCAM_MAX 192
+struct WRefRec {
+    GLuint vbo, ebo;
+    GLsizei count;
+    GLint first;
+    const void *indices;
+    const void *pos_ptr;
+};
+struct WCamCand {
+    struct CamBasis cb;
+    float org[3];
+    float dr_sky;
+    int wref;
+};
+static struct WRefRec g_wref[WREF_CAP];
+static int g_wref_cnt = 0;
+static struct WCamCand g_wcand[WCAM_MAX];
+
+static float cam_rot_diff(const struct CamBasis *a, const struct CamBasis *b) {
+    float d = 0.0f, t;
+    for (int i = 0; i < 3; i++) {
+        t = gf_abs(a->r[i] - b->r[i]); if (t > d) d = t;
+        t = gf_abs(a->u[i] - b->u[i]); if (t > d) d = t;
+        t = gf_abs(a->f[i] - b->f[i]); if (t > d) d = t;
+    }
+    return d;
+}
+
+static int is_wref(const struct DrawRec *r) {
+    for (int i = 0; i < g_wref_cnt; i++) {
+        if (g_wref[i].vbo == r->vbo && g_wref[i].ebo == r->ebo &&
+            g_wref[i].count == r->count && g_wref[i].first == r->first &&
+            g_wref[i].indices == r->indices && g_wref[i].pos_ptr == r->pos_ptr)
+            return 1;
+    }
+    return 0;
+}
+
+static void add_wref(const struct DrawRec *r) {
+    if (g_wref_cnt >= WREF_CAP || is_wref(r)) return;
+    g_wref[g_wref_cnt].vbo = r->vbo;
+    g_wref[g_wref_cnt].ebo = r->ebo;
+    g_wref[g_wref_cnt].count = r->count;
+    g_wref[g_wref_cnt].first = r->first;
+    g_wref[g_wref_cnt].indices = r->indices;
+    g_wref[g_wref_cnt].pos_ptr = r->pos_ptr;
+    g_wref_cnt++;
+}
+
+static void fix_cam_from_world(void) {
+    if (!g_sh_fix_cam || !g_cam_valid || g_rec_cnt <= 0) return;
+    int nc = 0;
+    for (int pass = 0; pass < 2 && nc < WCAM_MAX; pass++) {
+        for (int i = 0; i < g_rec_cnt && nc < WCAM_MAX; i++) {
+            const struct DrawRec *r = &g_rec[i];
+            if (!r->valid || r->role != ROLE_WORLD || !r->has_mvp) continue;
+            int wr = is_wref(r);
+            if ((pass == 0 && !wr) || (pass == 1 && wr)) continue;
+            if (!is_persp_mat(r->mvp)) continue;
+            struct CamBasis cb;
+            if (!extract_cam(r->mvp, &cb)) continue;
+            if (gf_abs(cb.r[2]) > 0.03f) continue;
+            if (gf_abs(cb.fx - g_cam.fx) > g_cam.fx * 0.02f ||
+                gf_abs(cb.fy - g_cam.fy) > g_cam.fy * 0.02f) continue;
+            float dr = cam_rot_diff(&cb, &g_cam);
+            if (dr > 0.35f) continue;
+            if (pass == 1 && dr < 0.003f) add_wref(r);
+            g_wcand[nc].cb = cb;
+            g_wcand[nc].org[0] = r->camrel_org[0];
+            g_wcand[nc].org[1] = r->camrel_org[1];
+            g_wcand[nc].org[2] = r->camrel_org[2];
+            g_wcand[nc].dr_sky = dr;
+            g_wcand[nc].wref = wr;
+            nc++;
+        }
+    }
+    if (nc <= 0) return;
+    int best_i = -1, best_wr = 0, best_tot = 0;
+    float best_dr = 9.0f, best_spread = 0.0f;
+    for (int i = 0; i < nc; i++) {
+        int wc = 0, tc = 0;
+        float minx = g_wcand[i].org[0], maxx = minx;
+        float miny = g_wcand[i].org[1], maxy = miny;
+        float minz = g_wcand[i].org[2], maxz = minz;
+        for (int j = 0; j < nc; j++) {
+            if (cam_rot_diff(&g_wcand[i].cb, &g_wcand[j].cb) > 0.0015f) continue;
+            tc++;
+            if (g_wcand[j].wref) wc++;
+            float ox = g_wcand[j].org[0], oy = g_wcand[j].org[1], oz = g_wcand[j].org[2];
+            if (ox < minx) minx = ox; if (ox > maxx) maxx = ox;
+            if (oy < miny) miny = oy; if (oy > maxy) maxy = oy;
+            if (oz < minz) minz = oz; if (oz > maxz) maxz = oz;
+        }
+        float sp = maxx - minx;
+        if (maxy - miny > sp) sp = maxy - miny;
+        if (maxz - minz > sp) sp = maxz - minz;
+        int ok = (wc >= 2) || (tc >= 3 && sp >= 15.0f) || (wc == 1);
+        if (!ok) continue;
+        int better = 0;
+        if (best_i < 0) better = 1;
+        else if ((wc >= 2) != (best_wr >= 2)) better = (wc >= 2);
+        else if (wc >= 2 && wc != best_wr) better = (wc > best_wr);
+        else if (wc == 0 && best_wr == 0 && tc != best_tot) better = (tc > best_tot);
+        else if (wc == 1 && best_wr == 1 && tc != best_tot) better = (tc > best_tot);
+        else if (wc > 0 && best_wr == 0) better = 1;
+        else if (tc == best_tot && g_wcand[i].dr_sky < best_dr) better = 1;
+        if (better) {
+            best_i = i; best_wr = wc; best_tot = tc;
+            best_dr = g_wcand[i].dr_sky; best_spread = sp;
+        }
+    }
+    if (best_i < 0) return;
+    float sr[3] = {0}, su[3] = {0}, sf[3] = {0};
+    int ac = 0;
+    for (int j = 0; j < nc; j++) {
+        if (cam_rot_diff(&g_wcand[best_i].cb, &g_wcand[j].cb) > 0.0015f) continue;
+        for (int k = 0; k < 3; k++) {
+            sr[k] += g_wcand[j].cb.r[k];
+            su[k] += g_wcand[j].cb.u[k];
+            sf[k] += g_wcand[j].cb.f[k];
+        }
+        ac++;
+    }
+    if (ac <= 0 || gf_norm3(sr) <= 1e-4f) return;
+    float d = su[0]*sr[0] + su[1]*sr[1] + su[2]*sr[2];
+    su[0] -= sr[0]*d; su[1] -= sr[1]*d; su[2] -= sr[2]*d;
+    if (gf_norm3(su) <= 1e-4f) return;
+    float d1 = sf[0]*sr[0] + sf[1]*sr[1] + sf[2]*sr[2];
+    float d2 = sf[0]*su[0] + sf[1]*su[1] + sf[2]*su[2];
+    sf[0] -= sr[0]*d1 + su[0]*d2;
+    sf[1] -= sr[1]*d1 + su[1]*d2;
+    sf[2] -= sr[2]*d1 + su[2]*d2;
+    if (gf_norm3(sf) <= 1e-4f) return;
+    struct CamBasis cb_wld = g_cam;
+    for (int k = 0; k < 3; k++) {
+        cb_wld.r[k] = sr[k];
+        cb_wld.u[k] = su[k];
+        cb_wld.f[k] = sf[k];
+    }
+    float dr_fix = cam_rot_diff(&cb_wld, &g_cam);
+    if (dr_fix > 0.0005f) {
+        g_cam = cb_wld;
+        for (int i = 0; i < g_rec_cnt; i++) {
+            struct DrawRec *r = &g_rec[i];
+            if (!r->valid || !r->has_mvp || !is_persp_mat(r->mvp)) continue;
+            build_camrel_ex(&cb_wld, r->mvp, r->camrel);
+            r->camrel_org[0] = r->camrel[12];
+            r->camrel_org[1] = r->camrel[13];
+            r->camrel_org[2] = r->camrel[14];
+        }
+    }
+    if ((g_frame_id == 10u || g_frame_id == 60u || g_frame_id == 180u || g_frame_id == 300u) ||
+        (g_wld_cam_logs < 20 && dr_fix > 0.005f && (g_frame_id % 10u) == 0u)) {
+        const char *tag = (dr_fix > 0.005f && (g_frame_id % 10u) == 0u) ? "sky-vs-wld" : "wld-cam";
+        if (dr_fix > 0.005f && (g_frame_id % 10u) == 0u) g_wld_cam_logs++;
+        char wmsg[200];
+        snprintf(wmsg, sizeof(wmsg), "%s f=%u so=%d dr=%.4f n=%d wr=%d wref=%d sp=%.1f",
+                 tag, g_frame_id, g_sky_ord, dr_fix, ac, best_wr, g_wref_cnt, best_spread);
+        glog(wmsg);
+    }
+}
+
 static void run_shadow_pass(void) {
     if (!init_shadow_gl()) return;
     g_in_sh_pass = 1;
     apply_live_sun();
+    fix_cam_from_world();
     update_box_center();
 
     GLint sv_fbo = 0, sv_prog = 0, sv_vbo = 0, sv_ebo = 0, sv_at = GL_TEXTURE0, sv_t0 = 0;
@@ -3263,6 +3395,8 @@ static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
     float camrel[16];
     build_camrel(pr->last_mvp, camrel);
     memcpy(r->camrel, camrel, sizeof(r->camrel));
+    memcpy(r->mvp, pr->last_mvp, sizeof(r->mvp));
+    r->has_mvp = 1;
     r->camrel_org[0] = camrel[12];
     r->camrel_org[1] = camrel[13];
     r->camrel_org[2] = camrel[14];
