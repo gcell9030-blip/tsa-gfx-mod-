@@ -166,7 +166,6 @@ static float g_sun_dir[3] = { 0.42f, 0.58f, 0.70f };
 static int g_sh_sun_auto = 1;
 static int g_sh_sun_flip = 0;
 static int g_sh_auto_flip_neg = 1;
-static float g_sh_bias_scale = 0.85f;
 static float g_sh_alpha_cut = 0.35f;
 static GLuint g_dp_aprog = 0;
 static GLint g_dp_aloc_mvp = -1;
@@ -511,7 +510,6 @@ static void load_cfg(void) {
             else if (strcmp(k, "shadow_sun_auto") == 0) g_sh_sun_auto = atoi(v) != 0;
             else if (strcmp(k, "shadow_sun_flip") == 0) g_sh_sun_flip = atoi(v) != 0;
             else if (strcmp(k, "shadow_auto_flip_neg") == 0) g_sh_auto_flip_neg = atoi(v) != 0;
-            else if (strcmp(k, "shadow_bias_scale") == 0) g_sh_bias_scale = strtof(v, NULL);
             else if (strcmp(k, "shadow_alpha_cut") == 0) g_sh_alpha_cut = strtof(v, NULL);
             else if (strcmp(k, "shadow_focus") == 0) g_sh_focus = strtof(v, NULL);
         }
@@ -523,16 +521,15 @@ static void load_cfg(void) {
     g_sh_depth = gf_clamp(g_sh_depth, 40.0f, 1200.0f);
     g_sh_focus = gf_clamp(g_sh_focus, 0.0f, 0.90f);
     g_sh_alpha_cut = gf_clamp(g_sh_alpha_cut, 0.0f, 0.95f);
-    g_sh_bias_scale = gf_clamp(g_sh_bias_scale, 0.15f, 3.0f);
     g_eff_sh_str = g_sh_str;
     g_sh_str = gf_clamp(g_sh_str, 0.0f, 0.90f);
     g_sh_bias = gf_clamp(g_sh_bias, 0.0002f, 0.03f);
     build_light_mat();
     char msg[240];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.9 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f bsc=%.2f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.8 mode=%d sz=%d rng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
-             g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_bias_scale, g_sh_str, g_sh_bias, g_sun_dir[0], g_sun_dir[1], g_sun_dir[2]);
+             g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sun_dir[0], g_sun_dir[1], g_sun_dir[2]);
     glog(msg);
 }
 
@@ -749,7 +746,10 @@ static char *inject_fs_shadow(const char *src, size_t len) {
     const char *mp = find_main_def(src);
     if (!mp) return NULL;
     const char *decl =
-        "\n#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+        "\n#ifdef GL_OES_standard_derivatives\n"
+        "#extension GL_OES_standard_derivatives : enable\n"
+        "#endif\n"
+        "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
         "#define GFX_HP highp\n"
         "#else\n"
         "#define GFX_HP mediump\n"
@@ -770,7 +770,13 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "  if (uGfxShadowOn < 0.5) return 1.0;\n"
         "  GFX_HP vec3 sp = vGfxShadowPos;\n"
         "  if (sp.x <= 0.004 || sp.x >= 0.996 || sp.y <= 0.004 || sp.y >= 0.996 || sp.z <= 0.001 || sp.z >= 0.999) return 1.0;\n"
-        "  GFX_HP float refD = sp.z - uGfxBias;\n"
+        "  GFX_HP float slopeB = 0.0;\n"
+        "#ifdef GL_OES_standard_derivatives\n"
+        "  GFX_HP float dzx = abs(dFdx(sp.z));\n"
+        "  GFX_HP float dzy = abs(dFdy(sp.z));\n"
+        "  slopeB = clamp((dzx + dzy) * 1.25, 0.0, 0.010);\n"
+        "#endif\n"
+        "  GFX_HP float refD = sp.z - max(uGfxBias, slopeB);\n"
         "  GFX_HP float o = uGfxTexel * 1.25;\n"
         "  GFX_HP float lit = gfxTap(sp.xy, refD)\n"
         "    + gfxTap(sp.xy + vec2(o, o), refD)\n"
@@ -1112,12 +1118,12 @@ static float eff_sh_bias(void) {
         r = 0.5f;
         for (int i = 0; i < 6; i++) r = 0.5f * (r + s2 / r);
     }
-    float tan_th = gf_clamp(r / sz, 0.0f, 2.8f);
+    float tan_th = gf_clamp(r / sz, 0.0f, 3.8f);
     float texel_w = (2.0f * g_sh_range) / (float)(g_sh_size > 0 ? g_sh_size : 1024);
-    float slope_m = texel_w * (0.45f + 1.05f * tan_th) * g_sh_bias_scale;
-    float pad_m = g_sh_bias * 60.0f;
+    float slope_m = texel_w * (1.40f + 2.60f * tan_th);
+    float pad_m = g_sh_bias * 120.0f;
     float dep = (g_sh_depth > 1.0f) ? g_sh_depth : 160.0f;
-    return gf_clamp((slope_m + pad_m) / dep, 0.00018f, 0.025f);
+    return gf_clamp((slope_m + pad_m) / dep, 0.0006f, 0.035f);
 }
 
 static void apply_live_sun(void) {
@@ -1134,25 +1140,25 @@ static void apply_live_sun(void) {
             float eff_str = g_sh_str;
             if (s[2] < 0.18f) {
                 float t = gf_clamp((s[2] - 0.02f) / 0.16f, 0.0f, 1.0f);
-                eff_str = g_sh_str * (0.55f + 0.45f * t);
+                eff_str = g_sh_str * (0.35f + 0.65f * t);
             }
             g_eff_sh_str = eff_str;
             if (s[2] > 0.02f) {
                 float use_s[3] = { s[0], s[1], s[2] };
-                if (use_s[2] < 0.12f) { use_s[2] = 0.12f; gf_norm3(use_s); }
-                if (gf_dot3(use_s, g_sun_dir) < 0.99998f) {
+                if (use_s[2] < 0.22f) { use_s[2] = 0.22f; gf_norm3(use_s); }
+                if (gf_dot3(use_s, g_sun_dir) < 0.99995f) {
                     g_sun_dir[0] = use_s[0];
                     g_sun_dir[1] = use_s[1];
                     g_sun_dir[2] = use_s[2];
                     build_light_mat();
                 }
             }
-            if (g_sun_log_cnt < 120 && gf_dot3(raw, g_last_log_sun) < 0.9985f) {
+            if (g_sun_log_cnt < 40 && gf_dot3(raw, g_last_log_sun) < 0.9985f) {
                 g_last_log_sun[0] = raw[0]; g_last_log_sun[1] = raw[1]; g_last_log_sun[2] = raw[2];
                 g_sun_log_cnt++;
                 char smsg[220];
                 snprintf(smsg, sizeof(smsg),
-                         "sun-live raw=(%.3f,%.3f,%.3f) flip=%d use=(%.3f,%.3f,%.3f) str=%.2f bias=%.4f",
+                         "sun-time raw=(%.3f,%.3f,%.3f) flip=%d use=(%.3f,%.3f,%.3f) str=%.2f bias=%.4f",
                          raw[0], raw[1], raw[2], flipped, g_sun_dir[0], g_sun_dir[1], g_sun_dir[2],
                          g_eff_sh_str, eff_sh_bias());
                 glog(smsg);
@@ -1591,17 +1597,15 @@ static void sync_prog_shadow(struct ProgRec *pr) {
         C_ORIG(ActiveTexture, (GLenum)cur_at);
         g_tex7_dirty = 0;
     }
-    if (pr->sun_ver != g_sun_ver && pr->has_mvp && pr->is_persp && pr->loc_to_sh >= 0 && g_cam_valid) {
-        pr->sun_ver = g_sun_ver;
-        build_to_shadow(pr->last_mvp, pr->last_to_sh, pr->role == ROLE_WORLD);
-        C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
-        if (pr->loc_sh_bias >= 0) C_ORIG(Uniform1f, pr->loc_sh_bias, eff_sh_bias());
-        if (pr->loc_sh_str >= 0) C_ORIG(Uniform1f, pr->loc_sh_str, g_eff_sh_str);
-    }
     if (pr->sync_frame != g_frame_id) {
         pr->sync_frame = g_frame_id;
         if (pr->loc_sh_map >= 0) C_ORIG(Uniform1i, pr->loc_sh_map, 7);
         if (pr->loc_sh_texel >= 0) C_ORIG(Uniform1f, pr->loc_sh_texel, 1.0f / (float)g_sh_size);
+        if (pr->sun_ver != g_sun_ver && pr->has_mvp && pr->is_persp && pr->loc_to_sh >= 0 && g_cam_valid) {
+            pr->sun_ver = g_sun_ver;
+            build_to_shadow(pr->last_mvp, pr->last_to_sh, pr->role == ROLE_WORLD);
+            C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
+        }
         if (pr->loc_sh_bias >= 0) C_ORIG(Uniform1f, pr->loc_sh_bias, eff_sh_bias());
         if (pr->loc_sh_str >= 0) C_ORIG(Uniform1f, pr->loc_sh_str, g_eff_sh_str);
         if (pr->loc_sh_dbg >= 0) C_ORIG(Uniform1f, pr->loc_sh_dbg, g_shadow_mode >= 2 ? (float)(g_shadow_mode - 1) : 0.0f);
@@ -1718,8 +1722,6 @@ static void hook_UniformMatrix4fv(GLint loc, GLsizei count, GLboolean trans, con
 static void capture_main_light(GLuint prog, float x, float y, float z) {
     float l2 = x * x + y * y + z * z;
     if (l2 < 1e-4f) return;
-    struct ProgRec *pr = prog_slot(prog);
-    if (pr && pr->role == ROLE_IGNORE) return;
     g_live_sun[0] = x; g_live_sun[1] = y; g_live_sun[2] = z;
     g_live_sun_valid = 1;
     int seen = 0;
@@ -1729,9 +1731,8 @@ static void capture_main_light(GLuint prog, float x, float y, float z) {
     if (!seen && g_light_seen_cnt < 6) {
         g_light_seen_prog[g_light_seen_cnt++] = prog;
         g_light_logged = 1;
-        char msg[180];
-        snprintf(msg, sizeof(msg), "game mainLightDir p=%u r=%d (%.3f,%.3f,%.3f)",
-                 prog, pr ? pr->role : -1, x, y, z);
+        char msg[160];
+        snprintf(msg, sizeof(msg), "game mainLightDir p=%u (%.3f,%.3f,%.3f)", prog, x, y, z);
         glog(msg);
     }
 }
@@ -2031,40 +2032,18 @@ static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
     r->camrel_org[0] = camrel[12];
     r->camrel_org[1] = camrel[13];
     r->camrel_org[2] = camrel[14];
-    int sun_stale = (pr->sun_ver != g_sun_ver);
     if (pr->role == ROLE_WORLD) {
         g_world_seen = 1;
         int dp_chg = update_dp(count, first, indices, r->vbo, r->ebo, a->ptr, r->camrel_org);
-        if (((g_sh_dp_on && dp_chg) || sun_stale) && pr->loc_to_sh >= 0) {
+        if (g_sh_dp_on && dp_chg && pr->loc_to_sh >= 0) {
             float cr_sh[16];
             memcpy(cr_sh, camrel, sizeof(cr_sh));
-            if (g_sh_dp_on) {
-                cr_sh[12] += g_sh_dp[0];
-                cr_sh[13] += g_sh_dp[1];
-                cr_sh[14] += g_sh_dp[2];
-            }
-            cr_sh[12] -= g_sh_center[0];
-            cr_sh[13] -= g_sh_center[1];
-            cr_sh[14] -= g_sh_center[2];
+            cr_sh[12] += g_sh_dp[0] - g_sh_center[0];
+            cr_sh[13] += g_sh_dp[1] - g_sh_center[1];
+            cr_sh[14] += g_sh_dp[2] - g_sh_center[2];
             mat4_mul(pr->last_to_sh, g_light_mat, cr_sh);
             C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
-            if (sun_stale) {
-                pr->sun_ver = g_sun_ver;
-                if (pr->loc_sh_bias >= 0) C_ORIG(Uniform1f, pr->loc_sh_bias, eff_sh_bias());
-                if (pr->loc_sh_str >= 0) C_ORIG(Uniform1f, pr->loc_sh_str, g_eff_sh_str);
-            }
         }
-    } else if (sun_stale && pr->loc_to_sh >= 0) {
-        float cr_sh[16];
-        memcpy(cr_sh, camrel, sizeof(cr_sh));
-        cr_sh[12] -= g_sh_center[0];
-        cr_sh[13] -= g_sh_center[1];
-        cr_sh[14] -= g_sh_center[2];
-        mat4_mul(pr->last_to_sh, g_light_mat, cr_sh);
-        pr->sun_ver = g_sun_ver;
-        C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
-        if (pr->loc_sh_bias >= 0) C_ORIG(Uniform1f, pr->loc_sh_bias, eff_sh_bias());
-        if (pr->loc_sh_str >= 0) C_ORIG(Uniform1f, pr->loc_sh_str, g_eff_sh_str);
     }
 }
 
