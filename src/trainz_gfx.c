@@ -170,6 +170,7 @@ static float g_grade_str = 0.00f;
 static float g_sh_lift = 0.00f;
 static int g_sh_skip_alpha_nocut = 0;
 static int g_sh_obj_dp = 1;
+static int g_sh_exact_prev = 1;
 static float g_spec_str = 0.48f;
 static float g_spec_gloss = 0.55f;
 static float g_fres_str = 0.22f;
@@ -646,6 +647,7 @@ static void load_cfg(void) {
             else if (strcmp(k, "shadow_lift") == 0) g_sh_lift = strtof(v, NULL);
             else if (strcmp(k, "shadow_skip_alpha_nocut") == 0) g_sh_skip_alpha_nocut = atoi(v) != 0;
             else if (strcmp(k, "shadow_obj_dp") == 0) g_sh_obj_dp = atoi(v) != 0;
+            else if (strcmp(k, "shadow_exact_prev") == 0) g_sh_exact_prev = atoi(v) != 0;
             else if (strcmp(k, "spec_str") == 0) g_spec_str = strtof(v, NULL);
             else if (strcmp(k, "spec_gloss") == 0) g_spec_gloss = strtof(v, NULL);
             else if (strcmp(k, "fresnel_str") == 0) g_fres_str = strtof(v, NULL);
@@ -702,9 +704,9 @@ static void load_cfg(void) {
     }
     char msg[560];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.15 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.16 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_far_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
-             g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sh_poly_f, g_sh_poly_u, g_sh_obj_dp,
+             g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sh_poly_f, g_sh_poly_u, g_sh_obj_dp, g_sh_exact_prev,
              g_fog_on, g_fog_start, g_fog_end, g_fog_density, g_fog_curve,
              g_tsway_on, g_tsway_amp, g_tsway_speed, g_tsway_min_cnt, g_tsway_axis,
              g_msaa, g_aniso,
@@ -1495,52 +1497,105 @@ struct PrevRec {
     GLint first;
     const void *indices;
     const void *pos_ptr;
+    int role;
     float org[3];
+    float camrel[16];
     int next;
 };
 static struct PrevRec g_prev[PREV_CAP];
 static int g_prev_bk[PREV_BK];
 static int g_prev_cnt = 0;
 static int g_prev_ready = 0;
+static struct PrevRec g_prev_far[PREV_CAP];
+static int g_prev_far_bk[PREV_BK];
+static int g_prev_far_cnt = 0;
+static int g_prev_far_ready = 0;
 static float g_dp_smp[64][3];
 static int g_dp_smp_cnt = 0;
 static uint32_t g_st_odp_hit = 0, g_st_odp_miss = 0;
+static uint32_t g_st_odp_fhit = 0, g_st_odp_fmiss = 0;
 static float g_st_odp_maxd = 0.0f;
+static float g_st_odp_maxdr = 0.0f;
+static int g_cam_lag_logs = 0;
 
 static uint32_t prev_hash(GLuint vbo, GLuint ebo, GLsizei count, GLint first,
-                          const void *indices, const void *pos_ptr) {
+                          const void *indices, const void *pos_ptr, int role) {
     uint32_t h = vbo * 2654435761u ^ ebo * 2246822519u ^ (uint32_t)count * 3266489917u;
     h ^= (uint32_t)first * 668265263u ^ (uint32_t)(uintptr_t)indices ^ (uint32_t)(uintptr_t)pos_ptr;
+    h ^= (uint32_t)role * 1597334677u;
     h ^= h >> 16;
     return h & (PREV_BK - 1);
 }
 
-static int lookup_prev_dp(GLsizei count, GLint first, const void *indices,
-                          GLuint vbo, GLuint ebo, const void *pos_ptr,
-                          const float org_now[3], float out_dp[3]) {
-    if (!g_prev_ready) return 0;
-    uint32_t h = prev_hash(vbo, ebo, count, first, indices, pos_ptr);
-    int best = -1;
-    float best_d2 = 36.0f;
+static void build_prev_table(struct PrevRec *dst, int *bk, int *cnt_out, int *rdy_out) {
+    int cnt = 0;
+    for (int k = 0; k < PREV_BK; k++) bk[k] = -1;
+    for (int i = 0; i < g_rec_cnt && cnt < PREV_CAP; i++) {
+        const struct DrawRec *r = &g_rec[i];
+        if (!r->valid) continue;
+        uint32_t h = prev_hash(r->vbo, r->ebo, r->count, r->first, r->indices, r->pos_ptr, r->role);
+        int p = cnt++;
+        dst[p].vbo = r->vbo;
+        dst[p].ebo = r->ebo;
+        dst[p].count = r->count;
+        dst[p].first = r->first;
+        dst[p].indices = r->indices;
+        dst[p].pos_ptr = r->pos_ptr;
+        dst[p].role = r->role;
+        dst[p].org[0] = r->camrel_org[0];
+        dst[p].org[1] = r->camrel_org[1];
+        dst[p].org[2] = r->camrel_org[2];
+        memcpy(dst[p].camrel, r->camrel, sizeof(dst[p].camrel));
+        dst[p].next = bk[h];
+        bk[h] = p;
+    }
+    *cnt_out = cnt;
+    *rdy_out = (cnt > 0);
+}
+
+static const struct PrevRec *lookup_prev_rec(
+    const struct PrevRec *tbl, const int *bk, int ready,
+    GLsizei count, GLint first, const void *indices,
+    GLuint vbo, GLuint ebo, const void *pos_ptr, int role,
+    const float org_now[3], const float cr_now[16],
+    float out_dp[3], float *out_dr) {
+    if (!ready) return NULL;
+    uint32_t h = prev_hash(vbo, ebo, count, first, indices, pos_ptr, role);
+    const struct PrevRec *best = NULL;
+    int m_cnt = 0;
+    float best_d2 = 1e30f;
     float bdx = 0.0f, bdy = 0.0f, bdz = 0.0f;
-    for (int p = g_prev_bk[h]; p >= 0; p = g_prev[p].next) {
-        const struct PrevRec *q = &g_prev[p];
-        if (q->vbo != vbo || q->ebo != ebo || q->count != count ||
+    for (int p = bk[h]; p >= 0; p = tbl[p].next) {
+        const struct PrevRec *q = &tbl[p];
+        if (q->role != role || q->vbo != vbo || q->ebo != ebo || q->count != count ||
             q->first != first || q->indices != indices || q->pos_ptr != pos_ptr) continue;
+        m_cnt++;
         float dx = q->org[0] - org_now[0];
         float dy = q->org[1] - org_now[1];
         float dz = q->org[2] - org_now[2];
         float d2 = dx * dx + dy * dy + dz * dz;
         if (d2 < best_d2) {
-            best_d2 = d2; best = p;
+            best_d2 = d2;
+            best = q;
             bdx = dx; bdy = dy; bdz = dz;
         }
     }
-    if (best < 0) return 0;
-    out_dp[0] = bdx; out_dp[1] = bdy; out_dp[2] = bdz;
-    float dd = gf_sqrt(best_d2);
-    if (dd > g_st_odp_maxd) g_st_odp_maxd = dd;
-    return 1;
+    if (!best) return NULL;
+    float d2_cap = (m_cnt == 1) ? 400.0f : 64.0f;
+    if (best_d2 >= d2_cap) return NULL;
+    float col_sc = gf_abs(cr_now[0]) + gf_abs(cr_now[1]) + gf_abs(cr_now[2]);
+    if (col_sc < 1.0f) col_sc = 1.0f;
+    float dr = 0.0f;
+    for (int c = 0; c < 3; c++) {
+        for (int r = 0; r < 3; r++) {
+            float d = gf_abs(best->camrel[c * 4 + r] - cr_now[c * 4 + r]) / col_sc;
+            if (d > dr) dr = d;
+        }
+    }
+    if (dr > 0.25f) return NULL;
+    if (out_dp) { out_dp[0] = bdx; out_dp[1] = bdy; out_dp[2] = bdz; }
+    if (out_dr) *out_dr = dr;
+    return best;
 }
 
 static void update_dp_mode(void) {
@@ -1572,23 +1627,7 @@ static void update_dp_mode(void) {
 }
 
 static void build_anchors(void) {
-    g_prev_cnt = 0;
-    for (int k = 0; k < PREV_BK; k++) g_prev_bk[k] = -1;
-    for (int i = 0; i < g_rec_cnt && g_prev_cnt < PREV_CAP; i++) {
-        const struct DrawRec *r = &g_rec[i];
-        if (!r->valid) continue;
-        uint32_t h = prev_hash(r->vbo, r->ebo, r->count, r->first, r->indices, r->pos_ptr);
-        int p = g_prev_cnt++;
-        g_prev[p].vbo = r->vbo; g_prev[p].ebo = r->ebo;
-        g_prev[p].count = r->count; g_prev[p].first = r->first;
-        g_prev[p].indices = r->indices; g_prev[p].pos_ptr = r->pos_ptr;
-        g_prev[p].org[0] = r->camrel_org[0];
-        g_prev[p].org[1] = r->camrel_org[1];
-        g_prev[p].org[2] = r->camrel_org[2];
-        g_prev[p].next = g_prev_bk[h];
-        g_prev_bk[h] = p;
-    }
-    g_prev_ready = (g_prev_cnt > 0);
+    build_prev_table(g_prev, g_prev_bk, &g_prev_cnt, &g_prev_ready);
     g_anc_cnt = 0;
     int checked = 0;
     for (int i = 0; i < g_rec_cnt && g_anc_cnt < ANC_CAP && checked < 96; i++) {
@@ -1921,6 +1960,7 @@ static void run_shadow_pass(void) {
             if (draw_shadow_records(g_sh_center_far, g_light_mat_far, NULL, NULL, NULL) > 0) {
                 memcpy(g_sh_far_ren_center, g_sh_center_far, sizeof(g_sh_far_ren_center));
                 memcpy(g_sh_far_ren_lmat, g_light_mat_far, sizeof(g_sh_far_ren_lmat));
+                build_prev_table(g_prev_far, g_prev_far_bk, &g_prev_far_cnt, &g_prev_far_ready);
                 g_sh_far_ready = 1;
                 g_sh_far_dirty = 0;
                 g_sh_far_last_f = g_frame_id;
@@ -2045,7 +2085,8 @@ static void run_shadow_pass(void) {
     int prev_cands = g_dp_cand_cnt, prev_anc = g_anc_cnt, prev_so = g_sky_ord;
     float prev_dp[3] = { g_sh_dp[0], g_sh_dp[1], g_sh_dp[2] };
     uint32_t sv_odp_hit = g_st_odp_hit, sv_odp_miss = g_st_odp_miss;
-    float sv_odp_maxd = g_st_odp_maxd;
+    uint32_t sv_odp_fhit = g_st_odp_fhit, sv_odp_fmiss = g_st_odp_fmiss;
+    float sv_odp_maxd = g_st_odp_maxd, sv_odp_maxdr = g_st_odp_maxdr;
     if (g_sh_obj_dp) {
         update_dp_mode();
     } else if (g_dp_cand_cnt > 0 && gf_abs(g_sh_dp[0]) < 4.0f &&
@@ -2056,7 +2097,8 @@ static void run_shadow_pass(void) {
     }
     g_dp_smp_cnt = 0;
     g_st_odp_hit = g_st_odp_miss = 0;
-    g_st_odp_maxd = 0.0f;
+    g_st_odp_fhit = g_st_odp_fmiss = 0;
+    g_st_odp_maxd = g_st_odp_maxdr = 0.0f;
     build_anchors();
     g_sh_dp[0] = g_dp_vel[0]; g_sh_dp[1] = g_dp_vel[1]; g_sh_dp[2] = g_dp_vel[2];
     g_dp_cand_cnt = 0;
@@ -2073,12 +2115,22 @@ static void run_shadow_pass(void) {
                  g_st_inv_bd, g_st_inv_del, sv_vp[2], sv_vp[3], g_sh_ready, g_sh_far_ready);
         glog(msg);
         if (g_sh_obj_dp) {
-            char omsg[160];
-            snprintf(omsg, sizeof(omsg), "obj-dp f=%u hit=%u miss=%u maxd=%.2f med=(%.2f,%.2f,%.2f) prev=%d",
-                     g_frame_id, sv_odp_hit, sv_odp_miss, sv_odp_maxd,
-                     g_dp_vel[0], g_dp_vel[1], g_dp_vel[2], g_prev_cnt);
+            char omsg[220];
+            snprintf(omsg, sizeof(omsg), "obj-dp f=%u hit=%u miss=%u fhit=%u fmiss=%u maxd=%.2f maxdr=%.4f so=%d med=(%.2f,%.2f,%.2f) prev=%d fprev=%d",
+                     g_frame_id, sv_odp_hit, sv_odp_miss, sv_odp_fhit, sv_odp_fmiss,
+                     sv_odp_maxd, sv_odp_maxdr, prev_so,
+                     g_dp_vel[0], g_dp_vel[1], g_dp_vel[2], g_prev_cnt, g_prev_far_cnt);
             glog(omsg);
         }
+    }
+    if (g_sh_obj_dp && g_cam_lag_logs < 12 && sv_odp_maxdr > 0.004f && (g_frame_id % 10u) == 0u) {
+        g_cam_lag_logs++;
+        char lmsg[220];
+        snprintf(lmsg, sizeof(lmsg), "cam-lag f=%u so=%d maxdr=%.4f maxd=%.2f hit=%u miss=%u fhit=%u fmiss=%u med=(%.2f,%.2f,%.2f)",
+                 g_frame_id, prev_so, sv_odp_maxdr, sv_odp_maxd,
+                 sv_odp_hit, sv_odp_miss, sv_odp_fhit, sv_odp_fmiss,
+                 g_dp_vel[0], g_dp_vel[1], g_dp_vel[2]);
+        glog(lmsg);
     }
     if (g_frame_id > 0 && (g_frame_id % 60u) == 0u) {
         struct stat st_cfg;
@@ -3214,65 +3266,91 @@ static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
     r->camrel_org[0] = camrel[12];
     r->camrel_org[1] = camrel[13];
     r->camrel_org[2] = camrel[14];
-    if (pr->role == ROLE_WORLD) {
-        g_world_seen = 1;
-        if (pr->loc_nmat >= 0) {
-            float nmat_d[9];
-            build_nmat_from_camrel(camrel, nmat_d);
-            glUniformMatrix3fv(pr->loc_nmat, 1, GL_FALSE, nmat_d);
-        }
-        if (g_sh_dp_on && g_sh_obj_dp) {
-            float dp_use[3] = { g_dp_vel[0], g_dp_vel[1], g_dp_vel[2] };
-            if (lookup_prev_dp(count, first, indices, r->vbo, r->ebo, a->ptr, r->camrel_org, dp_use)) {
-                g_st_odp_hit++;
-                if (g_dp_smp_cnt < 64 && gf_abs(dp_use[0]) < 4.0f &&
-                    gf_abs(dp_use[1]) < 4.0f && gf_abs(dp_use[2]) < 4.0f) {
-                    g_dp_smp[g_dp_smp_cnt][0] = dp_use[0];
-                    g_dp_smp[g_dp_smp_cnt][1] = dp_use[1];
-                    g_dp_smp[g_dp_smp_cnt][2] = dp_use[2];
-                    g_dp_smp_cnt++;
-                }
-            } else {
-                g_st_odp_miss++;
-            }
-            if (pr->loc_to_sh >= 0) {
-                float cr_sh[16];
-                memcpy(cr_sh, camrel, sizeof(cr_sh));
-                cr_sh[12] += dp_use[0] - g_sh_center[0];
-                cr_sh[13] += dp_use[1] - g_sh_center[1];
-                cr_sh[14] += dp_use[2] - g_sh_center[2];
-                mat4_mul(pr->last_to_sh, g_light_mat, cr_sh);
-                C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
-            }
-            if (pr->loc_to_sh_far >= 0 && g_sh_far_on && g_sh_far_ready) {
-                float cr_f[16], ts_f[16];
-                memcpy(cr_f, camrel, sizeof(cr_f));
-                cr_f[12] += dp_use[0] - g_sh_far_ren_center[0];
-                cr_f[13] += dp_use[1] - g_sh_far_ren_center[1];
-                cr_f[14] += dp_use[2] - g_sh_far_ren_center[2];
-                mat4_mul(ts_f, g_sh_far_ren_lmat, cr_f);
-                C_ORIG(UniformMatrix4fv, pr->loc_to_sh_far, 1, GL_FALSE, ts_f);
+    if (pr->role == ROLE_WORLD) g_world_seen = 1;
+    if (pr->loc_nmat >= 0) {
+        float nmat_d[9];
+        build_nmat_from_camrel(camrel, nmat_d);
+        glUniformMatrix3fv(pr->loc_nmat, 1, GL_FALSE, nmat_d);
+    }
+    if (g_sh_dp_on && g_sh_obj_dp) {
+        float dp_use[3] = { g_dp_vel[0], g_dp_vel[1], g_dp_vel[2] };
+        float dr_n = 0.0f;
+        const struct PrevRec *qn = lookup_prev_rec(
+            g_prev, g_prev_bk, g_prev_ready,
+            count, first, indices, r->vbo, r->ebo, a->ptr, r->role,
+            r->camrel_org, camrel, dp_use, &dr_n);
+        if (qn) {
+            g_st_odp_hit++;
+            float dd = gf_sqrt(dp_use[0]*dp_use[0] + dp_use[1]*dp_use[1] + dp_use[2]*dp_use[2]);
+            if (dd > g_st_odp_maxd) g_st_odp_maxd = dd;
+            if (dr_n > g_st_odp_maxdr) g_st_odp_maxdr = dr_n;
+            if (pr->role == ROLE_WORLD && g_dp_smp_cnt < 64 &&
+                gf_abs(dp_use[0]) < 8.0f && gf_abs(dp_use[1]) < 8.0f && gf_abs(dp_use[2]) < 8.0f) {
+                g_dp_smp[g_dp_smp_cnt][0] = dp_use[0];
+                g_dp_smp[g_dp_smp_cnt][1] = dp_use[1];
+                g_dp_smp[g_dp_smp_cnt][2] = dp_use[2];
+                g_dp_smp_cnt++;
             }
         } else {
-            int dp_chg = update_dp(count, first, indices, r->vbo, r->ebo, a->ptr, r->camrel_org);
-            if (g_sh_dp_on && dp_chg && pr->loc_to_sh >= 0) {
-                float cr_sh[16];
+            g_st_odp_miss++;
+        }
+        if (pr->loc_to_sh >= 0) {
+            float cr_sh[16];
+            if (qn && g_sh_exact_prev) {
+                memcpy(cr_sh, qn->camrel, sizeof(cr_sh));
+            } else {
                 memcpy(cr_sh, camrel, sizeof(cr_sh));
-                cr_sh[12] += g_sh_dp[0] - g_sh_center[0];
-                cr_sh[13] += g_sh_dp[1] - g_sh_center[1];
-                cr_sh[14] += g_sh_dp[2] - g_sh_center[2];
-                mat4_mul(pr->last_to_sh, g_light_mat, cr_sh);
-                C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
+                cr_sh[12] += dp_use[0];
+                cr_sh[13] += dp_use[1];
+                cr_sh[14] += dp_use[2];
             }
-            if (g_sh_dp_on && dp_chg && pr->loc_to_sh_far >= 0 && g_sh_far_on && g_sh_far_ready) {
-                float cr_f[16], ts_f[16];
+            cr_sh[12] -= g_sh_center[0];
+            cr_sh[13] -= g_sh_center[1];
+            cr_sh[14] -= g_sh_center[2];
+            mat4_mul(pr->last_to_sh, g_light_mat, cr_sh);
+            C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
+        }
+        if (pr->loc_to_sh_far >= 0 && g_sh_far_on && g_sh_far_ready) {
+            float dp_f[3] = { dp_use[0], dp_use[1], dp_use[2] };
+            const struct PrevRec *qf = lookup_prev_rec(
+                g_prev_far, g_prev_far_bk, g_prev_far_ready,
+                count, first, indices, r->vbo, r->ebo, a->ptr, r->role,
+                r->camrel_org, camrel, dp_f, NULL);
+            if (qf) g_st_odp_fhit++; else g_st_odp_fmiss++;
+            float cr_f[16], ts_f[16];
+            if (qf && g_sh_exact_prev) {
+                memcpy(cr_f, qf->camrel, sizeof(cr_f));
+            } else {
                 memcpy(cr_f, camrel, sizeof(cr_f));
-                cr_f[12] += g_sh_dp[0] - g_sh_far_ren_center[0];
-                cr_f[13] += g_sh_dp[1] - g_sh_far_ren_center[1];
-                cr_f[14] += g_sh_dp[2] - g_sh_far_ren_center[2];
-                mat4_mul(ts_f, g_sh_far_ren_lmat, cr_f);
-                C_ORIG(UniformMatrix4fv, pr->loc_to_sh_far, 1, GL_FALSE, ts_f);
+                cr_f[12] += dp_f[0];
+                cr_f[13] += dp_f[1];
+                cr_f[14] += dp_f[2];
             }
+            cr_f[12] -= g_sh_far_ren_center[0];
+            cr_f[13] -= g_sh_far_ren_center[1];
+            cr_f[14] -= g_sh_far_ren_center[2];
+            mat4_mul(ts_f, g_sh_far_ren_lmat, cr_f);
+            C_ORIG(UniformMatrix4fv, pr->loc_to_sh_far, 1, GL_FALSE, ts_f);
+        }
+    } else if (pr->role == ROLE_WORLD) {
+        int dp_chg = update_dp(count, first, indices, r->vbo, r->ebo, a->ptr, r->camrel_org);
+        if (g_sh_dp_on && dp_chg && pr->loc_to_sh >= 0) {
+            float cr_sh[16];
+            memcpy(cr_sh, camrel, sizeof(cr_sh));
+            cr_sh[12] += g_sh_dp[0] - g_sh_center[0];
+            cr_sh[13] += g_sh_dp[1] - g_sh_center[1];
+            cr_sh[14] += g_sh_dp[2] - g_sh_center[2];
+            mat4_mul(pr->last_to_sh, g_light_mat, cr_sh);
+            C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
+        }
+        if (g_sh_dp_on && dp_chg && pr->loc_to_sh_far >= 0 && g_sh_far_on && g_sh_far_ready) {
+            float cr_f[16], ts_f[16];
+            memcpy(cr_f, camrel, sizeof(cr_f));
+            cr_f[12] += g_sh_dp[0] - g_sh_far_ren_center[0];
+            cr_f[13] += g_sh_dp[1] - g_sh_far_ren_center[1];
+            cr_f[14] += g_sh_dp[2] - g_sh_far_ren_center[2];
+            mat4_mul(ts_f, g_sh_far_ren_lmat, cr_f);
+            C_ORIG(UniformMatrix4fv, pr->loc_to_sh_far, 1, GL_FALSE, ts_f);
         }
     }
 }
