@@ -97,6 +97,28 @@ static pfn_Clear g_orig_Clear = NULL;
 static pfn_DrawElements g_orig_DrawElements = NULL;
 static pfn_DrawArrays g_orig_DrawArrays = NULL;
 
+static pfn_Viewport g_sys_Viewport = NULL;
+static pfn_ShaderSource g_sys_ShaderSource = NULL;
+static pfn_CompileShader g_sys_CompileShader = NULL;
+static pfn_UniformMatrix4fv g_sys_UniformMatrix4fv = NULL;
+static int g_sys_inited = 0;
+static int g_mod_vp = 0, g_mod_sh = 0, g_mod_m4 = 0;
+static GLint g_vp_chk[4] = {0, 0, 0, 0};
+
+static void init_sys_gl(void) {
+    if (g_sys_inited) return;
+    g_sys_inited = 1;
+    void *h = dlopen("libGLESv2.so", RTLD_LAZY);
+    if (h) {
+        g_sys_Viewport = (pfn_Viewport)dlsym(h, "glViewport");
+        g_sys_ShaderSource = (pfn_ShaderSource)dlsym(h, "glShaderSource");
+        g_sys_CompileShader = (pfn_CompileShader)dlsym(h, "glCompileShader");
+        g_sys_UniformMatrix4fv = (pfn_UniformMatrix4fv)dlsym(h, "glUniformMatrix4fv");
+    }
+}
+
+#define SYS_C(fn, ...) ((g_sys_##fn ? g_sys_##fn : (g_orig_##fn ? g_orig_##fn : gl##fn))(__VA_ARGS__))
+
 #define C_ORIG(fn, ...) ((g_orig_##fn ? g_orig_##fn : gl##fn)(__VA_ARGS__))
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -109,7 +131,7 @@ static int g_sh_skip_blend = 0;
 static int g_sh_dp_on = 1;
 static int g_sh_cull = 0;
 static int g_sh_cast_skin = 1;
-static int g_sh_cast_alpha = 0;
+static int g_sh_cast_alpha = 1;
 static float g_sh_poly_f = 3.5f;
 static float g_sh_poly_u = 6.0f;
 static int g_sh_size = 1024;
@@ -459,7 +481,7 @@ static void load_cfg(void) {
     build_light_mat();
     char msg[192];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.5 mode=%d sz=%d rng=%.0f dep=%.0f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.6 mode=%d sz=%d rng=%.0f dep=%.0f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_depth, g_sh_str, g_sh_bias,
              g_sun_dir[0], g_sun_dir[1], g_sun_dir[2]);
     glog(msg);
@@ -800,8 +822,9 @@ static GLuint compile_sh_internal(GLenum type, const char *src) {
     GLuint s = glCreateShader(type);
     if (!s) return 0;
     const GLchar *a[1] = { src };
-    C_ORIG(ShaderSource, s, 1, a, NULL);
-    C_ORIG(CompileShader, s);
+    init_sys_gl();
+    SYS_C(ShaderSource, s, 1, a, NULL);
+    SYS_C(CompileShader, s);
     GLint ok = 0;
     glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
     if (!ok) {
@@ -1015,7 +1038,9 @@ static void run_shadow_pass(void) {
     glGetVertexAttribPointerv(0, GL_VERTEX_ATTRIB_ARRAY_POINTER, &sv_a0_ptr);
 
     glBindFramebuffer(GL_FRAMEBUFFER, g_sh_fbo);
-    C_ORIG(Viewport, 0, 0, g_sh_size, g_sh_size);
+    init_sys_gl();
+    SYS_C(Viewport, 0, 0, g_sh_size, g_sh_size);
+    glGetIntegerv(GL_VIEWPORT, g_vp_chk);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     C_ORIG(DepthMask, GL_TRUE);
     C_ORIG(Enable, GL_DEPTH_TEST);
@@ -1033,19 +1058,20 @@ static void run_shadow_pass(void) {
     C_ORIG(UseProgram, g_dp_prog);
     C_ORIG(EnableVertexAttribArray, 0);
 
-    uint32_t played = 0;
+    uint32_t played = 0, al_play = 0;
     for (int i = 0; i < g_rec_cnt; i++) {
         struct DrawRec *r = &g_rec[i];
         if (!r->valid) continue;
         C_ORIG(BindBuffer, GL_ARRAY_BUFFER, r->vbo);
         C_ORIG(VertexAttribPointer, 0, r->pos_size, r->pos_type, r->pos_norm, r->pos_stride, r->pos_ptr);
-        C_ORIG(UniformMatrix4fv, g_dp_loc_mvp, 1, GL_FALSE, r->light_mvp);
+        SYS_C(UniformMatrix4fv, g_dp_loc_mvp, 1, GL_FALSE, r->light_mvp);
         if (r->indexed) {
             C_ORIG(BindBuffer, GL_ELEMENT_ARRAY_BUFFER, r->ebo);
             C_ORIG(DrawElements, r->mode, r->count, r->type, r->indices);
         } else {
             C_ORIG(DrawArrays, r->mode, r->first, r->count);
         }
+        if (r->role == ROLE_ALPHA) al_play++;
         played++;
     }
     g_st_played += played;
@@ -1062,10 +1088,15 @@ static void run_shadow_pass(void) {
         glReadPixels(e4, e4, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, tr);
         GLenum gerr = glGetError();
         char pmsg[280];
+        float v_bl = (float)bl[0] / 255.0f + (float)bl[1] / 65025.0f;
+        float v_tl = (float)tl[0] / 255.0f + (float)tl[1] / 65025.0f;
         snprintf(pmsg, sizeof(pmsg),
-                 "fbo-px f=%u ctr=(%u,%u) bl=(%u,%u) br=(%u,%u) tl=(%u,%u) tr=(%u,%u) maxu=%d err=0x%x",
-                 g_frame_id, cpx[0], cpx[1], bl[0], bl[1], br[0], br[1],
-                 tl[0], tl[1], tr[0], tr[1], maxu, (unsigned)gerr);
+                 "fbo-px f=%u ctr=(%u,%u) bl=(%u,%u) tl=(%u,%u) dz=%.4f vp=(%d,%d,%d,%d) mod(%d%d%d) sys(%d%d%d) err=0x%x",
+                 g_frame_id, cpx[0], cpx[1], bl[0], bl[1], tl[0], tl[1], v_tl - v_bl,
+                 g_vp_chk[0], g_vp_chk[1], g_vp_chk[2], g_vp_chk[3],
+                 g_mod_vp, g_mod_sh, g_mod_m4,
+                 g_sys_Viewport != NULL, g_sys_ShaderSource != NULL, g_sys_UniformMatrix4fv != NULL,
+                 (unsigned)gerr);
         glog(pmsg);
         if ((g_frame_id == 60 || g_frame_id == 180) && g_rec_cnt > 0) {
             int top[4] = {-1, -1, -1, -1};
@@ -1114,7 +1145,7 @@ static void run_shadow_pass(void) {
     C_ORIG(BindBuffer, GL_ELEMENT_ARRAY_BUFFER, (GLuint)sv_ebo);
     C_ORIG(UseProgram, (GLuint)sv_prog);
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)sv_fbo);
-    C_ORIG(Viewport, sv_vp[0], sv_vp[1], sv_vp[2], sv_vp[3]);
+    SYS_C(Viewport, sv_vp[0], sv_vp[1], sv_vp[2], sv_vp[3]);
     glClearColor(sv_cc[0], sv_cc[1], sv_cc[2], sv_cc[3]);
     glColorMask(sv_cm[0], sv_cm[1], sv_cm[2], sv_cm[3]);
     C_ORIG(DepthMask, sv_dm);
@@ -1151,8 +1182,8 @@ static void run_shadow_pass(void) {
     if (g_frame_id == 1 || g_frame_id == 10 || g_frame_id == 60 || g_frame_id == 180 || g_frame_id == 300) {
         char msg[384];
         snprintf(msg, sizeof(msg),
-                 "f=%u sky=%u so=%d rec=%d play=%u bp=%u dp=(%.2f,%.2f,%.2f) anc=%d/%d rl(al=%u sn=%u ig=%u un=%u) inv(bd=%u dl=%u) vp=%dx%d rdy=%d",
-                 g_frame_id, g_st_sky, prev_so, g_rec_cnt, played, g_st_bl_pass,
+                 "f=%u sky=%u so=%d rec=%d play=%u al=%u bp=%u dp=(%.2f,%.2f,%.2f) anc=%d/%d rl(al=%u sn=%u ig=%u un=%u) inv(bd=%u dl=%u) vp=%dx%d rdy=%d",
+                 g_frame_id, g_st_sky, prev_so, g_rec_cnt, played, al_play, g_st_bl_pass,
                  prev_dp[0], prev_dp[1], prev_dp[2], prev_cands, prev_anc,
                  g_st_rl_al, g_st_rl_sn, g_st_rl_ig, g_st_rl_un,
                  g_st_inv_bd, g_st_inv_del, sv_vp[2], sv_vp[3], g_sh_ready);
@@ -1797,6 +1828,11 @@ static int try_install(int wait_modern) {
     }
     if (tot > 0) {
         g_installed = 1;
+        if (g_modern.found) {
+            g_mod_vp = ((uintptr_t)g_orig_Viewport >= g_modern.lo && (uintptr_t)g_orig_Viewport < g_modern.hi);
+            g_mod_sh = ((uintptr_t)g_orig_ShaderSource >= g_modern.lo && (uintptr_t)g_orig_ShaderSource < g_modern.hi);
+            g_mod_m4 = ((uintptr_t)g_orig_UniformMatrix4fv >= g_modern.lo && (uintptr_t)g_orig_UniformMatrix4fv < g_modern.hi);
+        }
         char miss[128];
         size_t mp = 0;
         miss[0] = '\0';
