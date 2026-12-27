@@ -723,7 +723,7 @@ static void load_cfg(void) {
     }
     char msg[600];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.25 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fxc=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.26 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fxc=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_far_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sh_poly_f, g_sh_poly_u, g_sh_obj_dp, g_sh_exact_prev, g_sh_fix_cam,
              g_fog_on, g_fog_start, g_fog_end, g_fog_density, g_fog_curve,
@@ -3979,7 +3979,7 @@ static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
             if (dd > g_st_odp_maxd) g_st_odp_maxd = dd;
             if (dr_n > g_st_odp_maxdr) g_st_odp_maxdr = dr_n;
             if (pr->role == ROLE_WORLD && dr_n < 0.002f && g_dp_smp_cnt < 64 &&
-                gf_abs(dp_use[0]) < 6.0f && gf_abs(dp_use[1]) < 6.0f && gf_abs(dp_use[2]) < 6.0f) {
+                gf_abs(dp_use[0]) < 2.5f && gf_abs(dp_use[1]) < 2.5f && gf_abs(dp_use[2]) < 2.5f) {
                 g_dp_smp[g_dp_smp_cnt][0] = dp_use[0];
                 g_dp_smp[g_dp_smp_cnt][1] = dp_use[1];
                 g_dp_smp[g_dp_smp_cnt][2] = dp_use[2];
@@ -3990,12 +3990,12 @@ static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
         }
         if (pr->loc_to_sh >= 0) {
             float cr_sh[16];
-            if (qn && g_sh_exact_prev) {
+            if (gf_abs(dp_use[0]) > 2.5f || gf_abs(dp_use[1]) > 2.5f || gf_abs(dp_use[2]) > 2.5f) {
+                dp_use[0] = dp_use[1] = dp_use[2] = 0.0f;
+            }
+            if (qn && g_sh_exact_prev && gf_abs(dp_use[0]) < 1.5f && gf_abs(dp_use[1]) < 1.5f && gf_abs(dp_use[2]) < 1.5f) {
                 memcpy(cr_sh, qn->camrel, sizeof(cr_sh));
             } else {
-                if (gf_abs(dp_use[0]) > 4.0f || gf_abs(dp_use[1]) > 4.0f || gf_abs(dp_use[2]) > 4.0f) {
-                    dp_use[0] = dp_use[1] = dp_use[2] = 0.0f;
-                }
                 memcpy(cr_sh, camrel, sizeof(cr_sh));
                 cr_sh[12] += dp_use[0];
                 cr_sh[13] += dp_use[1];
@@ -4019,12 +4019,12 @@ static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
                 r->camrel_org, camrel, dp_f, NULL);
             if (qf) g_st_odp_fhit++; else g_st_odp_fmiss++;
             float cr_f[16], ts_f[16];
-            if (qf && g_sh_exact_prev) {
+            if (gf_abs(dp_f[0]) > 2.5f || gf_abs(dp_f[1]) > 2.5f || gf_abs(dp_f[2]) > 2.5f) {
+                dp_f[0] = dp_f[1] = dp_f[2] = 0.0f;
+            }
+            if (qf && g_sh_exact_prev && gf_abs(dp_f[0]) < 1.5f && gf_abs(dp_f[1]) < 1.5f && gf_abs(dp_f[2]) < 1.5f) {
                 memcpy(cr_f, qf->camrel, sizeof(cr_f));
             } else {
-                if (gf_abs(dp_f[0]) > 4.0f || gf_abs(dp_f[1]) > 4.0f || gf_abs(dp_f[2]) > 4.0f) {
-                    dp_f[0] = dp_f[1] = dp_f[2] = 0.0f;
-                }
                 memcpy(cr_f, camrel, sizeof(cr_f));
                 cr_f[12] += dp_f[0];
                 cr_f[13] += dp_f[1];
@@ -4044,9 +4044,14 @@ static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
             {
                 const float *sh_c = g_sh_ren_valid ? g_sh_ren_center : g_sh_center;
                 const float *sh_m = g_sh_ren_valid ? g_sh_ren_lmat : g_light_mat;
-                cr_sh[12] += g_sh_dp[0] - sh_c[0];
-                cr_sh[13] += g_sh_dp[1] - sh_c[1];
-                cr_sh[14] += g_sh_dp[2] - sh_c[2];
+                {
+                    float dpx = g_sh_dp[0] < -2.5f ? -2.5f : (g_sh_dp[0] > 2.5f ? 2.5f : g_sh_dp[0]);
+                    float dpy = g_sh_dp[1] < -2.5f ? -2.5f : (g_sh_dp[1] > 2.5f ? 2.5f : g_sh_dp[1]);
+                    float dpz = g_sh_dp[2] < -2.5f ? -2.5f : (g_sh_dp[2] > 2.5f ? 2.5f : g_sh_dp[2]);
+                    cr_sh[12] += dpx - sh_c[0];
+                    cr_sh[13] += dpy - sh_c[1];
+                    cr_sh[14] += dpz - sh_c[2];
+                }
                 mat4_mul(pr->last_to_sh, sh_m, cr_sh);
             }
             C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
