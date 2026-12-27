@@ -172,6 +172,8 @@ static int g_sh_skip_alpha_nocut = 0;
 static int g_sh_obj_dp = 1;
 static int g_sh_exact_prev = 1;
 static int g_sh_fix_cam = 1;
+static float g_mb_str = 0.45f;
+static float g_mb_rad = 0.35f;
 static float g_spec_str = 0.00f;
 static float g_spec_gloss = 0.55f;
 static float g_fres_str = 0.00f;
@@ -655,6 +657,8 @@ static void load_cfg(void) {
             else if (strcmp(k, "shadow_obj_dp") == 0) g_sh_obj_dp = atoi(v) != 0;
             else if (strcmp(k, "shadow_exact_prev") == 0) g_sh_exact_prev = atoi(v) != 0;
             else if (strcmp(k, "shadow_fix_cam") == 0) g_sh_fix_cam = atoi(v) != 0;
+            else if (strcmp(k, "motion_blur") == 0) { float x = (float)atof(v); if (x < 0.0f) x = 0.0f; if (x > 1.5f) x = 1.5f; g_mb_str = x; }
+            else if (strcmp(k, "mb_radial") == 0) { float x = (float)atof(v); if (x < 0.0f) x = 0.0f; if (x > 1.0f) x = 1.0f; g_mb_rad = x; }
             else if (strcmp(k, "spec_str") == 0) g_spec_str = strtof(v, NULL);
             else if (strcmp(k, "spec_gloss") == 0) g_spec_gloss = strtof(v, NULL);
             else if (strcmp(k, "fresnel_str") == 0) g_fres_str = strtof(v, NULL);
@@ -711,7 +715,7 @@ static void load_cfg(void) {
     }
     char msg[600];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.19 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fxc=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.20 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fxc=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_far_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sh_poly_f, g_sh_poly_u, g_sh_obj_dp, g_sh_exact_prev, g_sh_fix_cam,
              g_fog_on, g_fog_start, g_fog_end, g_fog_density, g_fog_curve,
@@ -3299,9 +3303,263 @@ static GfxEGLBoolean hook_eglChooseConfig(GfxEGLDisplay dpy, const GfxEGLint *at
     return ok;
 }
 
+static GLuint g_mb_prog = 0, g_mb_tex = 0, g_mb_vbo = 0;
+static GLint g_mb_loc_tex = -1, g_mb_loc_vel = -1, g_mb_loc_rad = -1;
+static int g_mb_w = 0, g_mb_h = 0, g_mb_broken = 0, g_mb_has_prev = 0;
+static int g_mb_alloc_cnt = 0;
+static uint32_t g_mb_last_f = 0;
+static struct CamBasis g_mb_prev_cam;
+
+static int mb_init_gl(void) {
+    if (g_mb_prog && g_mb_vbo) return 1;
+    if (g_mb_broken) return 0;
+    if (!g_orig_ShaderSource || !g_orig_CompileShader || !g_orig_AttachShader ||
+        !g_orig_LinkProgram || !g_orig_UseProgram || !g_orig_BufferData || !g_orig_BindBuffer)
+        return 0;
+
+    static const char *vs_src =
+        "attribute vec2 aPos;\n"
+        "varying vec2 vUv;\n"
+        "void main() {\n"
+        "  vUv = aPos * 0.5 + vec2(0.5);\n"
+        "  gl_Position = vec4(aPos, 0.0, 1.0);\n"
+        "}\n";
+    static const char *fs_src =
+        "precision mediump float;\n"
+        "uniform sampler2D uTex;\n"
+        "uniform vec2 uVel;\n"
+        "uniform float uRad;\n"
+        "varying vec2 vUv;\n"
+        "void main() {\n"
+        "  vec2 dir = uVel + (vUv - vec2(0.5)) * uRad;\n"
+        "  float m = length(dir);\n"
+        "  if (m > 0.032) dir *= (0.032 / m);\n"
+        "  vec2 mn = vec2(0.001), mx = vec2(0.999);\n"
+        "  vec3 c = texture2D(uTex, vUv).rgb * 0.30;\n"
+        "  c += (texture2D(uTex, clamp(vUv - dir * 0.5, mn, mx)).rgb\n"
+        "      + texture2D(uTex, clamp(vUv + dir * 0.5, mn, mx)).rgb) * 0.22;\n"
+        "  c += (texture2D(uTex, clamp(vUv - dir, mn, mx)).rgb\n"
+        "      + texture2D(uTex, clamp(vUv + dir, mn, mx)).rgb) * 0.13;\n"
+        "  gl_FragColor = vec4(c, 1.0);\n"
+        "}\n";
+
+    GLint ok = 0;
+    GLuint vs = glCreateShader(GL_VERTEX_SHADER);
+    C_ORIG(ShaderSource, vs, 1, &vs_src, NULL);
+    C_ORIG(CompileShader, vs);
+    glGetShaderiv(vs, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char logb[256] = {0};
+        glGetShaderInfoLog(vs, sizeof(logb) - 1, NULL, logb);
+        char msg[320];
+        snprintf(msg, sizeof(msg), "mb-compile vs FAIL: %s", logb);
+        glog(msg);
+        glDeleteShader(vs);
+        g_mb_broken = 1;
+        return 0;
+    }
+
+    GLuint fs = glCreateShader(GL_FRAGMENT_SHADER);
+    C_ORIG(ShaderSource, fs, 1, &fs_src, NULL);
+    C_ORIG(CompileShader, fs);
+    glGetShaderiv(fs, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char logb[256] = {0};
+        glGetShaderInfoLog(fs, sizeof(logb) - 1, NULL, logb);
+        char msg[320];
+        snprintf(msg, sizeof(msg), "mb-compile fs FAIL: %s", logb);
+        glog(msg);
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        g_mb_broken = 1;
+        return 0;
+    }
+
+    GLuint pg = glCreateProgram();
+    C_ORIG(AttachShader, pg, vs);
+    C_ORIG(AttachShader, pg, fs);
+    glBindAttribLocation(pg, 0, "aPos");
+    C_ORIG(LinkProgram, pg);
+    glGetProgramiv(pg, GL_LINK_STATUS, &ok);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    if (!ok) {
+        char logb[256] = {0};
+        glGetProgramInfoLog(pg, sizeof(logb) - 1, NULL, logb);
+        char msg[320];
+        snprintf(msg, sizeof(msg), "mb-link FAIL: %s", logb);
+        glog(msg);
+        g_mb_broken = 1;
+        return 0;
+    }
+
+    g_mb_prog = pg;
+    g_mb_loc_tex = glGetUniformLocation(pg, "uTex");
+    g_mb_loc_vel = glGetUniformLocation(pg, "uVel");
+    g_mb_loc_rad = glGetUniformLocation(pg, "uRad");
+
+    static const float quad[8] = { -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f };
+    GLint prev_vbo = 0;
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev_vbo);
+    glGenBuffers(1, &g_mb_vbo);
+    C_ORIG(BindBuffer, GL_ARRAY_BUFFER, g_mb_vbo);
+    C_ORIG(BufferData, GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
+    C_ORIG(BindBuffer, GL_ARRAY_BUFFER, (GLuint)prev_vbo);
+
+    char msg[160];
+    snprintf(msg, sizeof(msg), "mb-init OK str=%.2f rad=%.2f", g_mb_str, g_mb_rad);
+    glog(msg);
+    return 1;
+}
+
+static void mb_apply_pass(void) {
+    if (!g_cfg_enabled || g_in_sh_pass || g_mb_broken || g_mb_str <= 0.005f) return;
+    if (!g_cam_valid || g_max_vp_w < 400 || g_max_vp_h < 240) return;
+    if (g_frame_id == 0 || g_mb_last_f == g_frame_id) return;
+    g_mb_last_f = g_frame_id;
+
+    if (!g_mb_has_prev) {
+        g_mb_prev_cam = g_cam;
+        g_mb_has_prev = 1;
+        return;
+    }
+
+    float fdot = g_cam.f[0] * g_mb_prev_cam.f[0] +
+                 g_cam.f[1] * g_mb_prev_cam.f[1] +
+                 g_cam.f[2] * g_mb_prev_cam.f[2];
+    float dfx = g_cam.f[0] - g_mb_prev_cam.f[0];
+    float dfy = g_cam.f[1] - g_mb_prev_cam.f[1];
+    float dfz = g_cam.f[2] - g_mb_prev_cam.f[2];
+    g_mb_prev_cam = g_cam;
+
+    if (fdot < 0.75f || gf_abs(g_cam.fx) < 1e-4f || gf_abs(g_cam.fy) < 1e-4f) return;
+
+    float vx = -(dfx * g_cam.r[0] + dfy * g_cam.r[1] + dfz * g_cam.r[2]) * g_cam.fx * 0.5f * g_mb_str;
+    float vy = -(dfx * g_cam.u[0] + dfy * g_cam.u[1] + dfz * g_cam.u[2]) * g_cam.fy * 0.5f * g_mb_str;
+    float vmag = gf_sqrt(vx * vx + vy * vy);
+    if (vmag < 0.0012f) { vx = 0.0f; vy = 0.0f; vmag = 0.0f; }
+
+    float rad = 0.0f;
+    if (g_mb_rad > 0.005f) {
+        float fspd = g_dp_vel[0] * g_cam.f[0] + g_dp_vel[1] * g_cam.f[1] + g_dp_vel[2] * g_cam.f[2];
+        if (gf_abs(fspd) > 0.08f && gf_abs(fspd) < 4.0f) {
+            rad = gf_abs(fspd) * 0.018f * g_mb_rad;
+            if (rad > 0.028f) rad = 0.028f;
+        }
+    }
+    if (vmag < 0.0012f && rad < 0.0010f) return;
+    if (!g_orig_Uniform1i || !g_orig_ActiveTexture || !g_orig_BindTexture ||
+        !g_orig_TexParameteri || !g_orig_DrawArrays || !g_orig_VertexAttribPointer ||
+        !g_orig_EnableVertexAttribArray || !g_orig_DisableVertexAttribArray ||
+        !g_orig_Enable || !g_orig_Disable || !g_orig_DepthMask) return;
+
+    g_in_sh_pass = 1;
+    init_sys_gl();
+
+    GLint sv_fbo = 0, sv_prog = 0, sv_vbo = 0, sv_at = GL_TEXTURE0, sv_t0 = 0;
+    GLint sv_vp[4] = {0, 0, 0, 0};
+    GLboolean sv_cm[4] = {1, 1, 1, 1}, sv_dm = 1;
+    GLint sv_a0_en = 0, sv_a0_vbo = 0, sv_a0_sz = 0, sv_a0_ty = 0, sv_a0_nm = 0, sv_a0_st = 0;
+    void *sv_a0_ptr = NULL;
+
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &sv_fbo);
+    glGetIntegerv(GL_VIEWPORT, sv_vp);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &sv_prog);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &sv_vbo);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &sv_at);
+    C_ORIG(ActiveTexture, GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &sv_t0);
+    glGetBooleanv(GL_COLOR_WRITEMASK, sv_cm);
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &sv_dm);
+    GLboolean e_dt = glIsEnabled(GL_DEPTH_TEST);
+    GLboolean e_cf = glIsEnabled(GL_CULL_FACE);
+    GLboolean e_bl = glIsEnabled(GL_BLEND);
+    GLboolean e_sc = glIsEnabled(GL_SCISSOR_TEST);
+    GLboolean e_st = glIsEnabled(GL_STENCIL_TEST);
+    GLboolean e_po = glIsEnabled(GL_POLYGON_OFFSET_FILL);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &sv_a0_en);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &sv_a0_vbo);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_SIZE, &sv_a0_sz);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_TYPE, &sv_a0_ty);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &sv_a0_nm);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &sv_a0_st);
+    glGetVertexAttribPointerv(0, GL_VERTEX_ATTRIB_ARRAY_POINTER, &sv_a0_ptr);
+
+    if (mb_init_gl()) {
+        int w = g_max_vp_w, h = g_max_vp_h;
+        if (sv_fbo != 0) glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (!g_mb_tex) glGenTextures(1, &g_mb_tex);
+        C_ORIG(ActiveTexture, GL_TEXTURE0);
+        C_ORIG(BindTexture, GL_TEXTURE_2D, g_mb_tex);
+        if (w != g_mb_w || h != g_mb_h) {
+            while (glGetError() != GL_NO_ERROR) {}
+            C_ORIG(TexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            C_ORIG(TexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            C_ORIG(TexParameteri, GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            C_ORIG(TexParameteri, GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 0, 0, w, h, 0);
+            GLenum err = glGetError();
+            g_mb_w = w; g_mb_h = h;
+            g_mb_alloc_cnt++;
+            if (g_mb_alloc_cnt <= 3) {
+                char msg[128];
+                snprintf(msg, sizeof(msg), "mb-alloc %dx%d err=0x%x", w, h, (unsigned)err);
+                glog(msg);
+            }
+            if (err != GL_NO_ERROR) g_mb_broken = 1;
+        } else {
+            glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+        }
+
+        if (!g_mb_broken) {
+            SYS_C(Viewport, 0, 0, w, h);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            C_ORIG(DepthMask, GL_FALSE);
+            C_ORIG(Disable, GL_DEPTH_TEST);
+            C_ORIG(Disable, GL_CULL_FACE);
+            C_ORIG(Disable, GL_BLEND);
+            C_ORIG(Disable, GL_SCISSOR_TEST);
+            C_ORIG(Disable, GL_STENCIL_TEST);
+            C_ORIG(Disable, GL_POLYGON_OFFSET_FILL);
+            C_ORIG(UseProgram, g_mb_prog);
+            if (g_mb_loc_tex >= 0) C_ORIG(Uniform1i, g_mb_loc_tex, 0);
+            if (g_mb_loc_vel >= 0) glUniform2f(g_mb_loc_vel, vx, vy);
+            if (g_mb_loc_rad >= 0) glUniform1f(g_mb_loc_rad, rad);
+            C_ORIG(BindBuffer, GL_ARRAY_BUFFER, g_mb_vbo);
+            C_ORIG(EnableVertexAttribArray, 0);
+            C_ORIG(VertexAttribPointer, 0, 2, GL_FLOAT, GL_FALSE, 0, (const void *)0);
+            C_ORIG(DrawArrays, GL_TRIANGLE_STRIP, 0, 4);
+        }
+    }
+
+    C_ORIG(BindBuffer, GL_ARRAY_BUFFER, (GLuint)sv_a0_vbo);
+    if (sv_a0_sz >= 1 && sv_a0_sz <= 4 && sv_a0_ty != 0 && (sv_a0_vbo != 0 || sv_a0_ptr != NULL)) {
+        C_ORIG(VertexAttribPointer, 0, sv_a0_sz, (GLenum)sv_a0_ty, (GLboolean)sv_a0_nm, sv_a0_st, sv_a0_ptr);
+    }
+    if (sv_a0_en) C_ORIG(EnableVertexAttribArray, 0);
+    else C_ORIG(DisableVertexAttribArray, 0);
+    C_ORIG(BindBuffer, GL_ARRAY_BUFFER, (GLuint)sv_vbo);
+    C_ORIG(UseProgram, (GLuint)sv_prog);
+    if (sv_fbo != 0) glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)sv_fbo);
+    SYS_C(Viewport, sv_vp[0], sv_vp[1], sv_vp[2], sv_vp[3]);
+    glColorMask(sv_cm[0], sv_cm[1], sv_cm[2], sv_cm[3]);
+    C_ORIG(DepthMask, sv_dm);
+    if (e_dt) C_ORIG(Enable, GL_DEPTH_TEST); else C_ORIG(Disable, GL_DEPTH_TEST);
+    if (e_cf) C_ORIG(Enable, GL_CULL_FACE); else C_ORIG(Disable, GL_CULL_FACE);
+    if (e_bl) C_ORIG(Enable, GL_BLEND); else C_ORIG(Disable, GL_BLEND);
+    if (e_sc) C_ORIG(Enable, GL_SCISSOR_TEST); else C_ORIG(Disable, GL_SCISSOR_TEST);
+    if (e_st) C_ORIG(Enable, GL_STENCIL_TEST); else C_ORIG(Disable, GL_STENCIL_TEST);
+    if (e_po) C_ORIG(Enable, GL_POLYGON_OFFSET_FILL); else C_ORIG(Disable, GL_POLYGON_OFFSET_FILL);
+    C_ORIG(ActiveTexture, GL_TEXTURE0);
+    C_ORIG(BindTexture, GL_TEXTURE_2D, (GLuint)sv_t0);
+    C_ORIG(ActiveTexture, (GLenum)sv_at);
+    g_in_sh_pass = 0;
+}
+
 static GfxEGLBoolean hook_eglSwapBuffers(GfxEGLDisplay dpy, GfxEGLSurface surf) {
     g_egl_swap_cnt++;
     if (g_egl_swap_cnt == 1) glog("aa-probe eglSwapBuffers hooked & active");
+    mb_apply_pass();
     return g_orig_eglSwapBuffers ? g_orig_eglSwapBuffers(dpy, surf) : 0;
 }
 
@@ -4229,6 +4487,123 @@ static int scan_rel(const struct ModInfo *m, const Elf32_Rel *rels, size_t nrel,
     return patched;
 }
 
+static int g_so_scan_logs = 0;
+
+static int is_sys_lib(const char *nm) {
+    if (!nm || !nm[0]) return 1;
+    if (strncmp(nm, "/system/", 8) == 0) return 1;
+    if (strncmp(nm, "/vendor/", 8) == 0) return 1;
+    if (strncmp(nm, "/apex/", 6) == 0) return 1;
+    if (strncmp(nm, "/product/", 9) == 0) return 1;
+    if (strncmp(nm, "/system_ext/", 12) == 0) return 1;
+    if (strncmp(nm, "/odm/", 5) == 0) return 1;
+    return 0;
+}
+
+static int scan_rel_egl(const struct ModInfo *m, const char *libname,
+                        const Elf32_Rel *rels, size_t nrel,
+                        const Elf32_Sym *syms, const char *strs, size_t strsz,
+                        struct HookEntry *hs, size_t nh) {
+    if (nrel > 200000) return 0;
+    long pgsz = sysconf(_SC_PAGESIZE);
+    if (pgsz <= 0) pgsz = 4096;
+    int patched = 0;
+    for (size_t i = 0; i < nrel; i++) {
+        unsigned t = ELF32_R_TYPE(rels[i].r_info);
+        if (t != R_ARM_GLOB_DAT && t != R_ARM_JUMP_SLOT) continue;
+        const Elf32_Sym *sym = &syms[ELF32_R_SYM(rels[i].r_info)];
+        if (sym->st_name >= strsz) continue;
+        const char *nm = strs + sym->st_name;
+        for (size_t k = 0; k < nh; k++) {
+            if (strcmp(nm, hs[k].sym) != 0) continue;
+            uintptr_t *slot = (uintptr_t *)(m->base + rels[i].r_offset);
+            uintptr_t cur = *slot;
+            if (!cur || cur == (uintptr_t)hs[k].repl) continue;
+            uintptr_t pg = (uintptr_t)slot & ~((uintptr_t)pgsz - 1);
+            if (mprotect((void *)pg, (size_t)pgsz, PROT_READ | PROT_WRITE) != 0) continue;
+            if (*hs[k].orig == NULL) *hs[k].orig = (void *)cur;
+            *slot = (uintptr_t)hs[k].repl;
+            __sync_synchronize();
+            patched++;
+            char msg[320];
+            snprintf(msg, sizeof(msg), "egl-hook sym=%s lib=%s", nm, libname);
+            glog(msg);
+        }
+    }
+    return patched;
+}
+
+struct EglScanCtx { int log_libs; int patched; };
+
+static int extra_egl_cb(struct dl_phdr_info *info, size_t sz, void *data) {
+    (void)sz;
+    struct EglScanCtx *ctx = (struct EglScanCtx *)data;
+    const char *nm = info->dlpi_name;
+    if (is_sys_lib(nm)) return 0;
+    if (strstr(nm, "libtrainz_gfx.so")) return 0;
+    if (strstr(nm, "libtrainz_ang1gs.so") || strstr(nm, "libtrainz_ang17tgs.so")) return 0;
+    if (ctx->log_libs && g_so_scan_logs < 24) {
+        g_so_scan_logs++;
+        char lmsg[320];
+        snprintf(lmsg, sizeof(lmsg), "so-scan %s", nm);
+        glog(lmsg);
+    }
+    struct ModInfo mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.base = (uintptr_t)info->dlpi_addr;
+    mi.lo = UINTPTR_MAX;
+    for (Elf32_Half i = 0; i < info->dlpi_phnum; i++) {
+        const Elf32_Phdr *ph = &info->dlpi_phdr[i];
+        if (ph->p_type == PT_LOAD) {
+            uintptr_t a = mi.base + ph->p_vaddr, b = a + ph->p_memsz;
+            if (a < mi.lo) mi.lo = a;
+            if (b > mi.hi) mi.hi = b;
+        } else if (ph->p_type == PT_DYNAMIC) {
+            mi.dyn = (const Elf32_Dyn *)(mi.base + ph->p_vaddr);
+        }
+    }
+    if (!mi.dyn) return 0;
+    uintptr_t str_p = 0, sym_p = 0, rel_p = 0, jmp_p = 0;
+    size_t str_sz = 0, rel_sz = 0, jmp_sz = 0;
+    for (const Elf32_Dyn *d = mi.dyn; d->d_tag != DT_NULL; d++) {
+        switch (d->d_tag) {
+            case DT_STRTAB: str_p = dyn_ptr(&mi, d->d_un.d_ptr); break;
+            case DT_STRSZ: str_sz = d->d_un.d_val; break;
+            case DT_SYMTAB: sym_p = dyn_ptr(&mi, d->d_un.d_ptr); break;
+            case DT_REL: rel_p = dyn_ptr(&mi, d->d_un.d_ptr); break;
+            case DT_RELSZ: rel_sz = d->d_un.d_val; break;
+            case DT_JMPREL: jmp_p = dyn_ptr(&mi, d->d_un.d_ptr); break;
+            case DT_PLTRELSZ: jmp_sz = d->d_un.d_val; break;
+            default: break;
+        }
+    }
+    if (!str_p || !sym_p || !str_sz) return 0;
+    struct HookEntry hs_egl[] = {
+        { "eglChooseConfig", (void *)hook_eglChooseConfig, (void **)&g_orig_eglChooseConfig },
+        { "eglSwapBuffers",  (void *)hook_eglSwapBuffers,  (void **)&g_orig_eglSwapBuffers },
+    };
+    if (rel_p && rel_sz) {
+        ctx->patched += scan_rel_egl(&mi, nm, (const Elf32_Rel *)rel_p, rel_sz / sizeof(Elf32_Rel),
+                                     (const Elf32_Sym *)sym_p, (const char *)str_p, str_sz, hs_egl, 2);
+    }
+    if (jmp_p && jmp_sz) {
+        ctx->patched += scan_rel_egl(&mi, nm, (const Elf32_Rel *)jmp_p, jmp_sz / sizeof(Elf32_Rel),
+                                     (const Elf32_Sym *)sym_p, (const char *)str_p, str_sz, hs_egl, 2);
+    }
+    return 0;
+}
+
+static void scan_extra_egl_hooks(int log_libs) {
+    struct EglScanCtx ctx = { log_libs, 0 };
+    dl_iterate_phdr(extra_egl_cb, &ctx);
+    if (log_libs) {
+        char emsg[160];
+        snprintf(emsg, sizeof(emsg), "egl-scan patched=%d swap=%d cfg=%d",
+                 ctx.patched, g_orig_eglSwapBuffers != NULL, g_orig_eglChooseConfig != NULL);
+        glog(emsg);
+    }
+}
+
 static int try_install(int wait_modern) {
     memset(&g_target, 0, sizeof(g_target));
     memset(&g_modern, 0, sizeof(g_modern));
@@ -4322,6 +4697,7 @@ static int try_install(int wait_modern) {
                  g_orig_VertexAttribPointer != NULL, g_orig_BindBuffer != NULL, miss);
         glog(msg);
     }
+    if (g_installed && !g_orig_eglSwapBuffers) scan_extra_egl_hooks(1);
     return g_installed;
 }
 
@@ -4335,6 +4711,12 @@ static void *init_thread(void *arg) {
         pthread_mutex_unlock(&g_mu);
         if (ok) break;
         usleep(100000);
+    }
+    for (int j = 0; j < 20 && g_installed && !g_orig_eglSwapBuffers; j++) {
+        usleep(250000);
+        pthread_mutex_lock(&g_mu);
+        scan_extra_egl_hooks(0);
+        pthread_mutex_unlock(&g_mu);
     }
     return NULL;
 }
