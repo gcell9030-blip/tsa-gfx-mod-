@@ -106,11 +106,39 @@ static int g_cfg_dump = 0;
 static int g_cfg_log = 1;
 static int g_shadow_mode = 1;
 static int g_sh_skip_blend = 0;
+static int g_sh_dp_on = 1;
+static int g_sh_cull = 0;
+static int g_sh_cast_skin = 1;
+static float g_sh_poly_f = 3.5f;
+static float g_sh_poly_u = 6.0f;
 static int g_sh_size = 1024;
 static float g_sh_range = 65.0f;
 static float g_sh_depth = 140.0f;
-static float g_sh_str = 0.48f;
-static float g_sh_bias = 0.0028f;
+static float g_sh_str = 0.28f;
+static float g_sh_bias = 0.006f;
+
+#define ANC_CAP 32
+struct AncRec {
+    GLuint vbo, ebo;
+    GLsizei count;
+    GLint first;
+    const void *indices;
+    const void *pos_ptr;
+    float org[3];
+};
+static struct AncRec g_anc[ANC_CAP];
+static int g_anc_cnt = 0;
+static float g_sh_dp[3] = {0.0f, 0.0f, 0.0f};
+static float g_dp_vel[3] = {0.0f, 0.0f, 0.0f};
+static float g_dp_cand[3][3];
+static int g_dp_cand_cnt = 0;
+static int g_dp_locked = 0;
+static int g_world_seen = 0;
+static int g_sky_ord = 0;
+static uint32_t g_st_rl_al = 0;
+static uint32_t g_st_rl_sn = 0;
+static uint32_t g_st_rl_ig = 0;
+static uint32_t g_st_rl_un = 0;
 static float g_sun_dir[3] = { 0.42f, 0.58f, 0.70f };
 
 static uint32_t g_prog_ver = 1;
@@ -153,6 +181,7 @@ struct ShRec {
     GLuint id;
     int overridden;
     int is_alpha;
+    int is_skinned;
     char name[64];
     char *orig_src;
 };
@@ -163,6 +192,7 @@ struct ProgRec {
     uint32_t ver;
     uint32_t sync_frame;
     int role;
+    int is_skinned;
     GLint loc_time;
     GLint loc_mvp;
     GLint loc_pos;
@@ -196,6 +226,8 @@ struct DrawRec {
     GLboolean pos_norm;
     GLsizei pos_stride;
     const void *pos_ptr;
+    int role;
+    float camrel_org[3];
     float light_mvp[16];
 };
 static struct DrawRec g_rec[REC_CAP];
@@ -340,9 +372,8 @@ static void build_light_mat(void) {
     g_light_mat[8]  = lx[2] * sx; g_light_mat[9]  = ly[2] * sx; g_light_mat[10] = lz[2] * sz; g_light_mat[11] = 0.0f;
     g_light_mat[12] = 0.5f;       g_light_mat[13] = 0.5f;       g_light_mat[14] = 0.5f;       g_light_mat[15] = 1.0f;
 }
-static void build_to_shadow(const float mvp[16], float out[16]) {
+static void build_camrel(const float mvp[16], float camrel[16]) {
     float ifx = 1.0f / g_cam.fx, ify = 1.0f / g_cam.fy;
-    float camrel[16];
     for (int c = 0; c < 4; c++) {
         float e0 = mvp[c * 4 + 0] * ifx;
         float e1 = mvp[c * 4 + 1] * ify;
@@ -351,6 +382,15 @@ static void build_to_shadow(const float mvp[16], float out[16]) {
         camrel[c * 4 + 1] = g_cam.r[1] * e0 + g_cam.u[1] * e1 + g_cam.f[1] * e2;
         camrel[c * 4 + 2] = g_cam.r[2] * e0 + g_cam.u[2] * e1 + g_cam.f[2] * e2;
         camrel[c * 4 + 3] = (c == 3) ? 1.0f : 0.0f;
+    }
+}
+static void build_to_shadow(const float mvp[16], float out[16], int use_dp) {
+    float camrel[16];
+    build_camrel(mvp, camrel);
+    if (use_dp && g_sh_dp_on) {
+        camrel[12] += g_sh_dp[0];
+        camrel[13] += g_sh_dp[1];
+        camrel[14] += g_sh_dp[2];
     }
     mat4_mul(out, g_light_mat, camrel);
 }
@@ -392,6 +432,11 @@ static void load_cfg(void) {
             else if (strcmp(k, "log") == 0) g_cfg_log = atoi(v) != 0;
             else if (strcmp(k, "shadow_mode") == 0) g_shadow_mode = atoi(v);
             else if (strcmp(k, "shadow_skip_blend") == 0) g_sh_skip_blend = atoi(v) != 0;
+            else if (strcmp(k, "shadow_dp") == 0) g_sh_dp_on = atoi(v) != 0;
+            else if (strcmp(k, "shadow_cull") == 0) g_sh_cull = atoi(v) != 0;
+            else if (strcmp(k, "shadow_cast_skin") == 0) g_sh_cast_skin = atoi(v) != 0;
+            else if (strcmp(k, "shadow_poly_f") == 0) g_sh_poly_f = strtof(v, NULL);
+            else if (strcmp(k, "shadow_poly_u") == 0) g_sh_poly_u = strtof(v, NULL);
             else if (strcmp(k, "shadow_size") == 0) g_sh_size = atoi(v);
             else if (strcmp(k, "shadow_range") == 0) g_sh_range = strtof(v, NULL);
             else if (strcmp(k, "shadow_depth") == 0) g_sh_depth = strtof(v, NULL);
@@ -412,7 +457,7 @@ static void load_cfg(void) {
     build_light_mat();
     char msg[192];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.2 mode=%d sz=%d rng=%.0f dep=%.0f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.3 mode=%d sz=%d rng=%.0f dep=%.0f str=%.2f bias=%.4f sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_depth, g_sh_str, g_sh_bias,
              g_sun_dir[0], g_sun_dir[1], g_sun_dir[2]);
     glog(msg);
@@ -645,7 +690,7 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "varying GFX_HP vec3 vGfxShadowPos;\n"
         "GFX_HP float gfxUnpackD(GFX_HP vec2 rg){ return rg.x + rg.y * (1.0 / 255.0); }\n"
         "GFX_HP float gfxTap(GFX_HP vec2 uv, GFX_HP float refD){\n"
-        "  GFX_HP float sd = gfxUnpackD(texture2D(uGfxShadowMap, uv).rg);\n"
+        "  GFX_HP float sd = gfxUnpackD(texture2D(uGfxShadowMap, uv).xy);\n"
         "  return (refD > sd) ? 0.0 : 1.0;\n"
         "}\n"
         "lowp float gfxShadow(){\n"
@@ -662,7 +707,7 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "  lit *= 0.2;\n"
         "  GFX_HP float ex = min(sp.x, 1.0 - sp.x);\n"
         "  GFX_HP float ey = min(sp.y, 1.0 - sp.y);\n"
-        "  GFX_HP float fade = smoothstep(0.0, 0.10, min(ex, ey));\n"
+        "  GFX_HP float fade = smoothstep(0.0, 0.18, min(ex, ey));\n"
         "  return mix(1.0, lit, fade);\n"
         "}\n";
     const char *ren = "void gfx_orig_main";
@@ -675,7 +720,7 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "    gl_FragColor.rgb = mix(gl_FragColor.rgb, dcol, 0.55);\n"
         "  } else {\n"
         "    lowp float shMul = mix(1.0 - uGfxShStr, 1.0, gfxs);\n"
-        "    lowp vec3 shTint = mix(vec3(0.86, 0.92, 1.0), vec3(1.0), gfxs);\n"
+        "    lowp vec3 shTint = mix(vec3(0.92, 0.96, 1.0), vec3(1.0), gfxs);\n"
         "    gl_FragColor.rgb *= shMul * shTint;\n"
         "  }\n"
         "}\n";
@@ -832,6 +877,75 @@ static int init_shadow_gl(void) {
     return 1;
 }
 
+static float med3(float a, float b, float c) {
+    if (a > b) { float t = a; a = b; b = t; }
+    if (b > c) { float t = b; b = c; c = t; }
+    return a > b ? a : b;
+}
+
+static void build_anchors(void) {
+    g_anc_cnt = 0;
+    int checked = 0;
+    for (int i = 0; i < g_rec_cnt && g_anc_cnt < ANC_CAP && checked < 96; i++) {
+        const struct DrawRec *r = &g_rec[i];
+        if (!r->valid || r->role != ROLE_WORLD || r->count < 30) continue;
+        checked++;
+        int dup = 0;
+        for (int j = 0; j < g_rec_cnt; j++) {
+            if (j == i || !g_rec[j].valid) continue;
+            const struct DrawRec *q = &g_rec[j];
+            if (q->vbo == r->vbo && q->ebo == r->ebo && q->count == r->count &&
+                q->first == r->first && q->indices == r->indices && q->pos_ptr == r->pos_ptr) {
+                dup = 1; break;
+            }
+        }
+        if (dup) continue;
+        struct AncRec *a = &g_anc[g_anc_cnt++];
+        a->vbo = r->vbo; a->ebo = r->ebo; a->count = r->count;
+        a->first = r->first; a->indices = r->indices; a->pos_ptr = r->pos_ptr;
+        a->org[0] = r->camrel_org[0];
+        a->org[1] = r->camrel_org[1];
+        a->org[2] = r->camrel_org[2];
+    }
+}
+
+static int update_dp(GLsizei count, GLint first, const void *indices,
+                     GLuint vbo, GLuint ebo, const void *pos_ptr, const float org_now[3]) {
+    if (!g_sh_dp_on || g_dp_locked || g_anc_cnt <= 0 || count < 30) return 0;
+    for (int i = 0; i < g_anc_cnt; i++) {
+        const struct AncRec *a = &g_anc[i];
+        if (a->vbo == vbo && a->ebo == ebo && a->count == count &&
+            a->first == first && a->indices == indices && a->pos_ptr == pos_ptr) {
+            float dx = a->org[0] - org_now[0];
+            float dy = a->org[1] - org_now[1];
+            float dz = a->org[2] - org_now[2];
+            if (dx * dx + dy * dy + dz * dz > 400.0f) return 0;
+            g_dp_cand[g_dp_cand_cnt][0] = dx;
+            g_dp_cand[g_dp_cand_cnt][1] = dy;
+            g_dp_cand[g_dp_cand_cnt][2] = dz;
+            g_dp_cand_cnt++;
+            if (g_dp_cand_cnt == 1) {
+                g_sh_dp[0] = dx; g_sh_dp[1] = dy; g_sh_dp[2] = dz;
+            } else if (g_dp_cand_cnt == 2) {
+                if (gf_abs(g_dp_cand[0][0] - dx) < 2.0f &&
+                    gf_abs(g_dp_cand[0][1] - dy) < 2.0f &&
+                    gf_abs(g_dp_cand[0][2] - dz) < 2.0f) {
+                    g_sh_dp[0] = 0.5f * (g_dp_cand[0][0] + dx);
+                    g_sh_dp[1] = 0.5f * (g_dp_cand[0][1] + dy);
+                    g_sh_dp[2] = 0.5f * (g_dp_cand[0][2] + dz);
+                }
+            } else {
+                g_sh_dp[0] = med3(g_dp_cand[0][0], g_dp_cand[1][0], g_dp_cand[2][0]);
+                g_sh_dp[1] = med3(g_dp_cand[0][1], g_dp_cand[1][1], g_dp_cand[2][1]);
+                g_sh_dp[2] = med3(g_dp_cand[0][2], g_dp_cand[1][2], g_dp_cand[2][2]);
+                g_dp_locked = 1;
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void run_shadow_pass(void) {
     if (!init_shadow_gl()) return;
     g_in_sh_pass = 1;
@@ -840,7 +954,8 @@ static void run_shadow_pass(void) {
     GLint sv_vp[4] = {0, 0, 0, 0};
     GLfloat sv_cc[4] = {0, 0, 0, 0};
     GLboolean sv_cm[4] = {1, 1, 1, 1}, sv_dm = 1;
-    GLint sv_df = GL_LESS;
+    GLint sv_df = GL_LESS, sv_cmode = GL_BACK;
+    glGetIntegerv(GL_CULL_FACE_MODE, &sv_cmode);
     GLfloat sv_pof = 0.0f, sv_pou = 0.0f;
     GLint sv_a0_en = 0, sv_a0_vbo = 0, sv_a0_sz = 0, sv_a0_ty = 0, sv_a0_nm = 0, sv_a0_st = 0;
     void *sv_a0_ptr = NULL;
@@ -877,12 +992,13 @@ static void run_shadow_pass(void) {
     C_ORIG(DepthMask, GL_TRUE);
     C_ORIG(Enable, GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
-    C_ORIG(Disable, GL_CULL_FACE);
+    if (g_sh_cull) { C_ORIG(Enable, GL_CULL_FACE); glCullFace(GL_BACK); }
+    else { C_ORIG(Disable, GL_CULL_FACE); }
     C_ORIG(Disable, GL_BLEND);
     C_ORIG(Disable, GL_SCISSOR_TEST);
     C_ORIG(Disable, GL_STENCIL_TEST);
     C_ORIG(Enable, GL_POLYGON_OFFSET_FILL);
-    glPolygonOffset(2.5f, 4.0f);
+    glPolygonOffset(g_sh_poly_f, g_sh_poly_u);
     glClearColor(1.0f, 1.0f, 0.0f, 1.0f);
     C_ORIG(Clear, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
@@ -925,6 +1041,7 @@ static void run_shadow_pass(void) {
     glDepthFunc((GLenum)sv_df);
     glPolygonOffset(sv_pof, sv_pou);
     if (e_dt) C_ORIG(Enable, GL_DEPTH_TEST); else C_ORIG(Disable, GL_DEPTH_TEST);
+    if (g_sh_cull) glCullFace((GLenum)sv_cmode);
     if (e_cf) C_ORIG(Enable, GL_CULL_FACE); else C_ORIG(Disable, GL_CULL_FACE);
     if (e_bl) C_ORIG(Enable, GL_BLEND); else C_ORIG(Disable, GL_BLEND);
     if (e_sc) C_ORIG(Enable, GL_SCISSOR_TEST); else C_ORIG(Disable, GL_SCISSOR_TEST);
@@ -937,13 +1054,28 @@ static void run_shadow_pass(void) {
     g_tex7_dirty = 0;
 
     g_in_sh_pass = 0;
-    if (g_frame_id == 1 || g_frame_id == 10 || g_frame_id == 60 || g_frame_id == 300) {
-        char msg[240];
+    int prev_cands = g_dp_cand_cnt, prev_anc = g_anc_cnt, prev_so = g_sky_ord;
+    float prev_dp[3] = { g_sh_dp[0], g_sh_dp[1], g_sh_dp[2] };
+    if (g_dp_cand_cnt > 0 && gf_abs(g_sh_dp[0]) < 4.0f &&
+        gf_abs(g_sh_dp[1]) < 4.0f && gf_abs(g_sh_dp[2]) < 4.0f) {
+        g_dp_vel[0] = g_sh_dp[0]; g_dp_vel[1] = g_sh_dp[1]; g_dp_vel[2] = g_sh_dp[2];
+    } else {
+        g_dp_vel[0] = g_dp_vel[1] = g_dp_vel[2] = 0.0f;
+    }
+    build_anchors();
+    g_sh_dp[0] = g_dp_vel[0]; g_sh_dp[1] = g_dp_vel[1]; g_sh_dp[2] = g_dp_vel[2];
+    g_dp_cand_cnt = 0;
+    g_dp_locked = 0;
+    g_world_seen = 0;
+    g_sky_ord = 0;
+    if (g_frame_id == 1 || g_frame_id == 10 || g_frame_id == 60 || g_frame_id == 180 || g_frame_id == 300) {
+        char msg[384];
         snprintf(msg, sizeof(msg),
-                 "f=%u sky=%u rec=%d play=%u bp=%u sk(bl=%u nv=%u ne=%u or=%u rl=%u) inv(bd=%u dl=%u) vp=%dx%d fbo=%d rdy=%d",
-                 g_frame_id, g_st_sky, g_rec_cnt, played, g_st_bl_pass,
-                 g_st_sk_blend, g_st_sk_novbo, g_st_sk_noebo, g_st_sk_ortho, g_st_sk_role,
-                 g_st_inv_bd, g_st_inv_del, sv_vp[2], sv_vp[3], sv_fbo, g_sh_ready);
+                 "f=%u sky=%u so=%d rec=%d play=%u bp=%u dp=(%.2f,%.2f,%.2f) anc=%d/%d rl(al=%u sn=%u ig=%u un=%u) inv(bd=%u dl=%u) vp=%dx%d rdy=%d",
+                 g_frame_id, g_st_sky, prev_so, g_rec_cnt, played, g_st_bl_pass,
+                 prev_dp[0], prev_dp[1], prev_dp[2], prev_cands, prev_anc,
+                 g_st_rl_al, g_st_rl_sn, g_st_rl_ig, g_st_rl_un,
+                 g_st_inv_bd, g_st_inv_del, sv_vp[2], sv_vp[3], g_sh_ready);
         glog(msg);
     }
     g_rec_cnt = 0;
@@ -981,6 +1113,7 @@ static void hook_ShaderSource(GLuint shader, GLsizei count,
     dump_shader(name, src, off);
     int is_alpha = (strcmp(name, "alphatest.fsh") == 0) ||
                    (strstr(name, "BumpMain") != NULL && strstr(src, "#define CFG_ALPHA_MASK") != NULL);
+    int is_skinned = (strcmp(name, "vs3DCoreGLSLMaterial.vsh") == 0 && strstr(src, "#define NUM_ANIM_WEIGHT") != NULL);
 
     char *patched = NULL;
     const char *tag = NULL;
@@ -1007,6 +1140,7 @@ static void hook_ShaderSource(GLuint shader, GLsizei count,
     if (r->orig_src) { free(r->orig_src); r->orig_src = NULL; }
     r->id = shader;
     r->is_alpha = is_alpha;
+    if (strcmp(name, "vs3DCoreGLSLMaterial.vsh") == 0) r->is_skinned = is_skinned;
     snprintf(r->name, sizeof(r->name), "%s", name);
     if (patched) { r->overridden = 1; r->orig_src = src; }
     else { r->overridden = 0; }
@@ -1072,7 +1206,7 @@ static void hook_AttachShader(GLuint program, GLuint shader) {
         else if (strstr(n, "Water") || strcmp(n, "vsPassThrough.vsh") == 0 ||
                  strcmp(n, "vsDiUI.vsh") == 0 || strcmp(n, "fsDiUI.fsh") == 0) p->role = ROLE_IGNORE;
         else if (p->role != ROLE_IGNORE && p->role != ROLE_SKY) {
-            if (strcmp(n, "vs3DCoreGLSLMaterial.vsh") == 0) p->role = ROLE_WORLD_SKIN;
+            if (strcmp(n, "vs3DCoreGLSLMaterial.vsh") == 0) { p->role = ROLE_WORLD_SKIN; p->is_skinned = s->is_skinned; }
             else if (s->is_alpha) p->role = ROLE_ALPHA;
             else if (p->role == ROLE_UNKNOWN && (is_world_vs(n) || is_world_fs(n))) p->role = ROLE_WORLD;
         }
@@ -1108,7 +1242,7 @@ static void sync_prog_shadow(struct ProgRec *pr) {
     int on = (g_shadow_mode > 0 && g_sh_ready && g_cam_valid && pr->has_mvp && pr->is_persp);
     if (pr->loc_sh_on >= 0) C_ORIG(Uniform1f, pr->loc_sh_on, on ? 1.0f : 0.0f);
     if (g_shadow_mode > 0 && g_cam_valid && pr->has_mvp && pr->is_persp && pr->loc_to_sh >= 0) {
-        build_to_shadow(pr->last_mvp, pr->last_to_sh);
+        build_to_shadow(pr->last_mvp, pr->last_to_sh, 1);
         C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
     }
 }
@@ -1153,6 +1287,7 @@ static void hook_UniformMatrix4fv(GLint loc, GLsizei count, GLboolean trans, con
                 g_cam = tmp;
                 g_cam_valid = 1;
                 g_st_sky++;
+                if (!g_sky_ord) g_sky_ord = g_world_seen ? 2 : 1;
                 if (g_st_sky == 1 || g_st_sky == 30 || g_st_sky == 180 ||
                     (g_cam_logged < 4 && g_vp_w != g_last_sky_w)) {
                     g_cam_logged++;
@@ -1186,7 +1321,7 @@ static void hook_UniformMatrix4fv(GLint loc, GLsizei count, GLboolean trans, con
         int on = (g_sh_ready && g_cam_valid && pr->is_persp);
         if (pr->loc_sh_on >= 0) C_ORIG(Uniform1f, pr->loc_sh_on, on ? 1.0f : 0.0f);
         if (g_cam_valid && pr->is_persp && pr->loc_to_sh >= 0) {
-            build_to_shadow(val, pr->last_to_sh);
+            build_to_shadow(val, pr->last_to_sh, 1);
             C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
         }
     }
@@ -1339,7 +1474,16 @@ static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
     if (g_vp_w < 400 || g_vp_h < 240) { g_st_sk_vp++; return; }
     if (!g_depth_mask) { g_st_sk_dmask++; return; }
     struct ProgRec *pr = prog_slot(g_cur_prog);
-    if (pr->role != ROLE_WORLD) { g_st_sk_role++; return; }
+    int is_caster = (pr->role == ROLE_WORLD) ||
+                    (g_sh_cast_skin && pr->role == ROLE_WORLD_SKIN && !pr->is_skinned);
+    if (!is_caster) {
+        g_st_sk_role++;
+        if (pr->role == ROLE_ALPHA) g_st_rl_al++;
+        else if (pr->role == ROLE_WORLD_SKIN) g_st_rl_sn++;
+        else if (pr->role == ROLE_IGNORE) g_st_rl_ig++;
+        else g_st_rl_un++;
+        return;
+    }
     if (!pr->has_mvp || !pr->is_persp) { g_st_sk_ortho++; return; }
     if (g_blend) {
         if (g_bl_logged < 6) {
@@ -1378,7 +1522,28 @@ static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
     r->pos_norm = a->norm;
     r->pos_stride = a->stride;
     r->pos_ptr = a->ptr;
-    to_shadow_to_lmvp(pr->last_to_sh, r->light_mvp);
+    r->role = pr->role;
+    float camrel[16];
+    build_camrel(pr->last_mvp, camrel);
+    r->camrel_org[0] = camrel[12];
+    r->camrel_org[1] = camrel[13];
+    r->camrel_org[2] = camrel[14];
+    if (pr->role == ROLE_WORLD) {
+        g_world_seen = 1;
+        int dp_chg = update_dp(count, first, indices, r->vbo, r->ebo, a->ptr, r->camrel_org);
+        if (g_sh_dp_on && dp_chg && pr->loc_to_sh >= 0) {
+            float cr_sh[16];
+            memcpy(cr_sh, camrel, sizeof(cr_sh));
+            cr_sh[12] += g_sh_dp[0];
+            cr_sh[13] += g_sh_dp[1];
+            cr_sh[14] += g_sh_dp[2];
+            mat4_mul(pr->last_to_sh, g_light_mat, cr_sh);
+            C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
+        }
+    }
+    float ts_nodp[16];
+    mat4_mul(ts_nodp, g_light_mat, camrel);
+    to_shadow_to_lmvp(ts_nodp, r->light_mvp);
 }
 
 static void hook_DrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) {
