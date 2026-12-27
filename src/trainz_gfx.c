@@ -1104,7 +1104,12 @@ static int update_dp(GLsizei count, GLint first, const void *indices,
 static float eff_sh_bias(void) {
     float sz = gf_clamp(gf_abs(g_sun_dir[2]), 0.14f, 1.0f);
     float s2 = gf_clamp(1.0f - sz * sz, 0.0f, 1.0f);
-    float tan_th = gf_clamp(sqrtf(s2) / sz, 0.0f, 3.8f);
+    float r = 0.0f;
+    if (s2 > 1e-6f) {
+        r = 0.5f;
+        for (int i = 0; i < 6; i++) r = 0.5f * (r + s2 / r);
+    }
+    float tan_th = gf_clamp(r / sz, 0.0f, 3.8f);
     float texel_w = (2.0f * g_sh_range) / (float)(g_sh_size > 0 ? g_sh_size : 1024);
     float slope_m = texel_w * (1.40f + 2.60f * tan_th);
     float pad_m = g_sh_bias * 120.0f;
