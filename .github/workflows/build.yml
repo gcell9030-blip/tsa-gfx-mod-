@@ -19,7 +19,7 @@ jobs:
           CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi21-clang"
           mkdir -p build
           "$CC" -shared -fPIC -O2 -Wall -Wextra -Wno-unused-parameter \
-            src/trainz_gfx.c -o build/libtrainz_gfx.so \
+            src/gfx_v3.c -o build/libtrainz_gfx.so \
             -llog -lGLESv2 -lEGL -ldl
           ls -lh build/libtrainz_gfx.so
           "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d build/libtrainz_gfx.so | grep NEEDED
