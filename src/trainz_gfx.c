@@ -727,7 +727,7 @@ static void load_cfg(void) {
     }
     char msg[600];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.32 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fxc=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.33 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fxc=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_far_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sh_poly_f, g_sh_poly_u, g_sh_obj_dp, g_sh_exact_prev, g_sh_fix_cam,
              g_fog_on, g_fog_start, g_fog_end, g_fog_density, g_fog_curve,
@@ -2204,7 +2204,8 @@ static void fix_cam_from_world(void) {
         cb_wld.f[k] = sf[k];
     }
     float dr_fix = cam_rot_diff(&cb_wld, &g_cam);
-    if (dr_fix > 0.08f && (best_spread < 500.0f || best_wr < 2)) {
+    if (dr_fix > 0.08f && !(best_wr >= 6 && ac >= 20 && best_spread >= 120.0f) &&
+        (best_spread < 500.0f || best_wr < 2)) {
         if (g_wld_cam_logs < 20 && (g_frame_id % 10u) == 0u) {
             g_wld_cam_logs++;
             char wmsg[200];
@@ -4117,17 +4118,31 @@ static void record_draw(int indexed, GLenum mode, GLsizei count, GLenum type,
             g_dp_locked ? g_sh_dp[1] : g_dp_vel[1],
             g_dp_locked ? g_sh_dp[2] : g_dp_vel[2]
         };
-        if (gf_abs(cam_dp[0]) > 16.0f || gf_abs(cam_dp[1]) > 16.0f || gf_abs(cam_dp[2]) > 16.0f) {
+        if (gf_abs(cam_dp[0]) > 4.0f || gf_abs(cam_dp[1]) > 4.0f || gf_abs(cam_dp[2]) > 4.0f) {
             cam_dp[0] = cam_dp[1] = cam_dp[2] = 0.0f;
         }
+        float org_d2 = r->camrel_org[0] * r->camrel_org[0] +
+                       r->camrel_org[1] * r->camrel_org[1] +
+                       r->camrel_org[2] * r->camrel_org[2];
         float dp_use[3] = { cam_dp[0], cam_dp[1], cam_dp[2] };
         float dr_n = 0.0f;
         int mc_n = 0;
         const struct PrevRec *qn = lookup_prev_rec_ex(
             g_prev, g_prev_bk, g_prev_ready,
             count, first, indices, r->vbo, r->ebo, a->ptr, r->role,
-            r->camrel_org, camrel, cam_dp, 1, dp_use, &dr_n, &mc_n);
-        int qn_ok = (qn && mc_n == 1 && dr_n <= 0.004f);
+            r->camrel_org, camrel, cam_dp, 0, dp_use, &dr_n, &mc_n);
+        if (!qn && mc_n > 1 && org_d2 < 1600.0f) {
+            float zdp[3] = { 0.0f, 0.0f, 0.0f };
+            float dr_z = 0.0f;
+            int mc_z = 0;
+            const struct PrevRec *qz = lookup_prev_rec_ex(
+                g_prev, g_prev_bk, g_prev_ready,
+                count, first, indices, r->vbo, r->ebo, a->ptr, r->role,
+                r->camrel_org, camrel, zdp, 0, dp_use, &dr_z, &mc_z);
+            if (qz) { qn = qz; dr_n = dr_z; mc_n = mc_z; }
+        }
+        float max_dr = (org_d2 < 3600.0f) ? 0.035f : 0.004f;
+        int qn_ok = (qn && ((mc_n == 1 && dr_n <= max_dr) || (mc_n > 1 && dr_n <= 0.015f)));
         if (qn_ok) {
             g_st_odp_hit++;
             float dd = gf_sqrt(dp_use[0]*dp_use[0] + dp_use[1]*dp_use[1] + dp_use[2]*dp_use[2]);
@@ -4749,30 +4764,30 @@ static int tsway_apply_before_draw(GLenum mode, GLsizei count, unsigned long idx
         float ez = org[2] - g->P[2];
         float gd2 = ex * ex + ey * ey;
         if (gd2 >= best_gd2 || gf_abs(ez) > 7.0f) continue; /* v2.32: synced with ts_near_grp */
-        float spd_diff = gf_abs(rec->ema_spd - g->ema_spd);
-        float rv_spd_diff = gf_abs(rec->last_rv_spd - g->ema_spd);
-        float spd_lim = 0.05f + 0.30f * g->ema_spd;
-        if (spd_diff > spd_lim && rv_spd_diff > spd_lim) continue;
         float rv_dot = (rec->last_rv[0] * g->ema_vel[0] +
                         rec->last_rv[1] * g->ema_vel[1] +
                         rec->last_rv[2] * g->ema_vel[2]) / (rec->last_rv_spd * g->ema_spd);
         if (rv_dot > rej_dot) rej_dot = rv_dot;
-        float min_rv_dot = (rec->conf >= 8) ? 0.65f : 0.78f;
-        if (rv_dot < min_rv_dot) continue;
         float ev_dot = (rec->ema_vel[0] * g->ema_vel[0] +
                         rec->ema_vel[1] * g->ema_vel[1] +
                         rec->ema_vel[2] * g->ema_vel[2]) / (rec->ema_spd * g->ema_spd);
-        if (ev_dot < 0.78f) continue;
+        float spd_diff = gf_abs(rec->ema_spd - g->ema_spd);
+        float rv_spd_diff = gf_abs(rec->last_rv_spd - g->ema_spd);
+        float spd_lim = 0.08f + 0.45f * g->ema_spd;
+        if (spd_diff > spd_lim && rv_spd_diff > spd_lim) continue;
+        float min_rv_dot = (rec->conf >= 8) ? 0.60f : 0.72f;
+        if (rv_dot < min_rv_dot) continue;
+        if (ev_dot < 0.75f) continue;
         float dvx = rec->ema_vel[0] - g->ema_vel[0];
         float dvy = rec->ema_vel[1] - g->ema_vel[1];
         float dvz = rec->ema_vel[2] - g->ema_vel[2];
         float rvx = rec->last_rv[0] - g->ema_vel[0];
         float rvy = rec->last_rv[1] - g->ema_vel[1];
         float rvz = rec->last_rv[2] - g->ema_vel[2];
-        float tol = 0.06f + 0.32f * g->ema_spd;
-        float tol_rv = 0.08f + 0.36f * g->ema_spd;
+        float tol = 0.09f + 0.45f * g->ema_spd;
+        float tol_rv = 0.10f + 0.48f * g->ema_spd;
         int ok_ema = (dvx * dvx + dvy * dvy + dvz * dvz <= tol * tol);
-        int ok_rv = (rv_dot >= 0.85f && (rvx * rvx + rvy * rvy + rvz * rvz <= tol_rv * tol_rv));
+        int ok_rv = (rv_dot >= 0.80f && (rvx * rvx + rvy * rvy + rvz * rvz <= tol_rv * tol_rv));
         if (ok_ema || ok_rv) {
             best_gd2 = gd2;
             best_dot = rv_dot;
