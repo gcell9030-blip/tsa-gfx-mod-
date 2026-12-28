@@ -433,9 +433,13 @@ static void sync_gl_state_once(void) {
 static float gf_abs(float x) { return x < 0.0f ? -x : x; }
 static float gf_clamp(float x, float a, float b) { return x < a ? a : (x > b ? b : x); }
 static float gf_sqrt(float x) {
-    if (x <= 0.0f) return 0.0f;
-    float r = x > 1.0f ? x : 1.0f;
-    for (int i = 0; i < 8; i++) r = 0.5f * (r + x / r);
+    if (!(x > 0.0f)) return 0.0f;
+    uint32_t u = 0;
+    memcpy(&u, &x, sizeof(u));
+    u = 0x1fc00000u + (u >> 1);
+    float r = 0.0f;
+    memcpy(&r, &u, sizeof(r));
+    for (int i = 0; i < 4; i++) r = 0.5f * (r + x / r);
     return r;
 }
 static float gf_dot3(const float a[3], const float b[3]) {
@@ -723,7 +727,7 @@ static void load_cfg(void) {
     }
     char msg[600];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.30 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fxc=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.31 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fxc=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_far_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sh_poly_f, g_sh_poly_u, g_sh_obj_dp, g_sh_exact_prev, g_sh_fix_cam,
              g_fog_on, g_fog_start, g_fog_end, g_fog_density, g_fog_curve,
@@ -2163,7 +2167,15 @@ static void fix_cam_from_world(void) {
         }
         ac++;
     }
-    if (ac <= 0 || gf_norm3(sr) <= 1e-4f) {
+    if (ac <= 0) {
+        recompute_dp_vel_clean();
+        return;
+    }
+    {
+        float iac = 1.0f / (float)ac;
+        for (int k = 0; k < 3; k++) { sr[k] *= iac; su[k] *= iac; sf[k] *= iac; }
+    }
+    if (gf_norm3(sr) <= 1e-4f) {
         recompute_dp_vel_clean();
         return;
     }
@@ -2227,6 +2239,19 @@ static void fix_cam_from_world(void) {
             r->camrel_org[0] = r->camrel[12];
             r->camrel_org[1] = r->camrel[13];
             r->camrel_org[2] = r->camrel[14];
+        }
+    }
+    {
+        static int s_wnorm_logged = 0;
+        if (!s_wnorm_logged && ac >= 100) {
+            s_wnorm_logged = 1;
+            char wn[180];
+            snprintf(wn, sizeof(wn),
+                     "wld-norm f=%u ac=%d dr=%.4f |f|=%.3f |r|=%.3f",
+                     g_frame_id, ac, dr_fix,
+                     gf_sqrt(gf_dot3(cb_wld.f, cb_wld.f)),
+                     gf_sqrt(gf_dot3(cb_wld.r, cb_wld.r)));
+            glog(wn);
         }
     }
     recompute_dp_vel_clean();
@@ -3138,8 +3163,21 @@ static void apply_sun_vote(const float v[3], GLuint prog, int role, int weight, 
             }
         }
     } else {
+        static uint32_t s_sun_sm_f = 0xFFFFFFFFu;
         float prev_dot = gf_dot3(g_live_sun, v);
-        g_live_sun[0] = v[0]; g_live_sun[1] = v[1]; g_live_sun[2] = v[2];
+        if (prev_dot >= 0.9995f) {
+            g_live_sun[0] = v[0]; g_live_sun[1] = v[1]; g_live_sun[2] = v[2];
+        } else if (s_sun_sm_f != g_frame_id) {
+            float b[3] = {
+                g_live_sun[0] * 0.94f + v[0] * 0.06f,
+                g_live_sun[1] * 0.94f + v[1] * 0.06f,
+                g_live_sun[2] * 0.94f + v[2] * 0.06f
+            };
+            if (gf_norm3(b) > 1e-4f) {
+                g_live_sun[0] = b[0]; g_live_sun[1] = b[1]; g_live_sun[2] = b[2];
+            }
+            s_sun_sm_f = g_frame_id;
+        }
         g_sun_jump_cnt = 0;
         if (prev_dot < 0.9990f && g_sun_pick_logs < 24) {
             g_sun_pick_logs++;
@@ -4524,22 +4562,34 @@ static void tsway_begin_frame(void) {
     g_tsway_frame = g_frame_id;
 }
 
-struct TsRejKey { GLuint prog, vbo; GLsizei count; int why; };
-static struct TsRejKey g_ts_rej_seen[32];
+struct TsRejKey { GLuint prog, vbo; GLsizei count; int role, why; };
+static struct TsRejKey g_ts_rej_seen[96];
 static int g_ts_rej_cnt = 0;
+static int g_ts_rej_q[8][2] = { {0} };
 static int g_ts_child_r_cnt[6] = { 0 };
 static void ts_log_rej(GLuint prog, int role, GLsizei count, GLuint vbo, int why,
                        float gd, float ez, int cf, float rv, float es, float dot) {
-    if (g_ts_rej_cnt >= 32 || g_frame_id < 40u) return;
+    if (g_ts_rej_cnt >= 96 || g_frame_id < 40u || why < 1 || why >= 8) return;
+    int fast = 0;
+    for (int k = 0; k < g_tgrp_cnt; k++) {
+        if (g_tgrp[k].ema_spd >= 0.12f) { fast = 1; break; }
+    }
+    if (!fast) return;
+    int rg = (role == ROLE_WORLD) ? 0 : 1;
+    int lim = (rg == 0) ? 6 : 10;
+    if (g_ts_rej_q[why][rg] >= lim) return;
     for (int i = 0; i < g_ts_rej_cnt; i++) {
         if (g_ts_rej_seen[i].prog == prog && g_ts_rej_seen[i].vbo == vbo &&
-            g_ts_rej_seen[i].count == count && g_ts_rej_seen[i].why == why) return;
+            g_ts_rej_seen[i].count == count && g_ts_rej_seen[i].role == role &&
+            g_ts_rej_seen[i].why == why) return;
     }
     g_ts_rej_seen[g_ts_rej_cnt].prog = prog;
     g_ts_rej_seen[g_ts_rej_cnt].vbo = vbo;
     g_ts_rej_seen[g_ts_rej_cnt].count = count;
+    g_ts_rej_seen[g_ts_rej_cnt].role = role;
     g_ts_rej_seen[g_ts_rej_cnt].why = why;
     g_ts_rej_cnt++;
+    g_ts_rej_q[why][rg]++;
     char msg[240];
     snprintf(msg, sizeof(msg),
              "tsway-rej why=%d p=%u r=%d cnt=%d vbo=%u gd=%.1f ez=%.1f cf=%d rv=%.3f es=%.3f dot=%.2f",
