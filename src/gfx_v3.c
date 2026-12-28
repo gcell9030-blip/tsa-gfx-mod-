@@ -702,6 +702,7 @@ static int     g_depth_mask = 1;
 
 static struct DrawRec g_rec[REC_CAP];
 static int            g_rec_cnt = 0;
+static int g_ds_ok, g_ds_inv, g_ds_vbo, g_ds_ebo, g_ds_skin, g_ds_bmask, g_ds_blend, g_ds_frust, g_ds_fx, g_ds_alp;
 static int            g_world_draws = 0;
 static int            g_frame_composited = 0;
 static int            g_in_pass = 0;
@@ -1579,25 +1580,26 @@ static void draw_depth_list(const struct DepthRT *rt, const struct DepthProgs *d
     GLuint active_ebo = 0;
     int uv_enabled = 0;
 
+    if (is_shadow) { g_ds_ok = g_ds_inv = g_ds_vbo = g_ds_ebo = g_ds_skin = g_ds_bmask = g_ds_blend = g_ds_frust = g_ds_fx = g_ds_alp = 0; }
     for (int i = 0; i < g_rec_cnt; i++) {
         const struct DrawRec *dr = &g_rec[i];
-        if (!dr->valid || dr->count <= 0) continue;
-        if (!dr->pos.vbo) continue;
-        if (dr->is_indexed && !dr->ebo) continue;
-        if (dr->role == ROLE_WORLD_SKIN && !g_sh_cast_skin) continue;
-        if (dr->blend_on && !dr->depth_mask) continue;
-        if (is_shadow && dr->blend_on && g_sh_skip_blend) continue;
+        if (!dr->valid || dr->count <= 0) { if (is_shadow) g_ds_inv++; continue; }
+        if (!dr->pos.vbo) { if (is_shadow) g_ds_vbo++; continue; }
+        if (dr->is_indexed && !dr->ebo) { if (is_shadow) g_ds_ebo++; continue; }
+        if (dr->role == ROLE_WORLD_SKIN && !g_sh_cast_skin) { if (is_shadow) g_ds_skin++; continue; }
+        if (dr->blend_on && !dr->depth_mask) { if (is_shadow) g_ds_bmask++; continue; }
+        if (is_shadow && dr->blend_on && g_sh_skip_blend) { g_ds_blend++; continue; }
 
         struct FrustumP df;
-        if (!extract_frustum_from_mvp(dr->raw_mvp, &df, 0)) continue;
+        if (!extract_frustum_from_mvp(dr->raw_mvp, &df, 0)) { if (is_shadow) g_ds_frust++; continue; }
         if (gf_abs(df.fx - frustum->fx) / frustum->fx > 0.10f ||
-            gf_abs(df.fy - frustum->fy) / frustum->fy > 0.10f) continue;
+            gf_abs(df.fy - frustum->fy) / frustum->fy > 0.10f) { if (is_shadow) g_ds_fx++; continue; }
 
         int use_alpha = 0;
         if (dr->role == ROLE_ALPHA) {
-            if (is_shadow && !g_sh_cast_alpha) continue;
+            if (is_shadow && !g_sh_cast_alpha) { g_ds_alp++; continue; }
             if (dr->has_uv && dr->diff_tex != 0 && dr->uv.vbo != 0) use_alpha = 1;
-            else if (g_sh_skip_alpha_nocut) continue;
+            else if (g_sh_skip_alpha_nocut) { if (is_shadow) g_ds_alp++; continue; }
         }
 
         float vm[16], mvp[16];
@@ -1645,6 +1647,7 @@ static void draw_depth_list(const struct DepthRT *rt, const struct DepthProgs *d
             }
         }
 
+        if (is_shadow) g_ds_ok++;
         if (dr->is_indexed) {
             if (active_ebo != dr->ebo) {
                 glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, dr->ebo);
@@ -1803,6 +1806,7 @@ static void run_deferred_shadow_composite(const char *trigger_name) {
                      frustum.fx, frustum.fy, frustum.near_z, frustum.far_z,
                      g_ui_triggers, g_swap_triggers);
             glog(msg);
+            { char dm[192]; snprintf(dm, sizeof(dm), "v3-ds f=%u ok=%d inv=%d vbo=%d ebo=%d skin=%d bmask=%d blend=%d frust=%d fx=%d alp=%d", g_frame_no, g_ds_ok, g_ds_inv, g_ds_vbo, g_ds_ebo, g_ds_skin, g_ds_bmask, g_ds_blend, g_ds_frust, g_ds_fx, g_ds_alp); glog(dm); }
         }
     }
 
