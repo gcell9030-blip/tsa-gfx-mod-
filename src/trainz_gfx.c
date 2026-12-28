@@ -723,7 +723,7 @@ static void load_cfg(void) {
     }
     char msg[600];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.29 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fxc=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.30 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fxc=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_far_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sh_poly_f, g_sh_poly_u, g_sh_obj_dp, g_sh_exact_prev, g_sh_fix_cam,
              g_fog_on, g_fog_start, g_fog_end, g_fog_density, g_fog_curve,
@@ -1617,9 +1617,23 @@ static const struct PrevRec *lookup_prev_rec(
                               NULL, 1, out_dp, out_dr, NULL);
 }
 
-static void update_dp_mode(void) {
+static int find_wref_id(const struct DrawRec *r);
+static struct CamBasis g_wld_cam;
+static int g_wld_cam_ok = 0;
+static uint32_t g_wld_cam_f = 0;
+static struct CamBasis g_sky_last_cb;
+static int g_sky_last_ok = 0;
+static float g_sky_wld_dr = 0.0f;
+static int g_sky_vec_logs = 0;
+static struct CamBasis g_lcam_cand_cb;
+static int g_lcam_cand_ok = 0;
+static int g_lcam_cand_wid = -1;
+static int g_lcam_cand_wid2 = -1;
+static int g_lcam_cand_cnt = 0;
+
+static int update_dp_mode(void) {
     int n = g_dp_smp_cnt;
-    if (n <= 0) { g_dp_vel[0] = g_dp_vel[1] = g_dp_vel[2] = 0.0f; return; }
+    if (n <= 0) { g_dp_vel[0] = g_dp_vel[1] = g_dp_vel[2] = 0.0f; return 0; }
     int best_c = 0, best_i = 0;
     for (int i = 0; i < n; i++) {
         int c = 0;
@@ -1631,7 +1645,7 @@ static void update_dp_mode(void) {
         }
         if (c > best_c) { best_c = c; best_i = i; }
     }
-    if (best_c < 2) { g_dp_vel[0] = g_dp_vel[1] = g_dp_vel[2] = 0.0f; return; }
+    if (best_c < 2) { g_dp_vel[0] = g_dp_vel[1] = g_dp_vel[2] = 0.0f; return 0; }
     float sx = 0.0f, sy = 0.0f, sz = 0.0f;
     int cnt = 0;
     for (int j = 0; j < n; j++) {
@@ -1642,33 +1656,50 @@ static void update_dp_mode(void) {
             sx += g_dp_smp[j][0]; sy += g_dp_smp[j][1]; sz += g_dp_smp[j][2]; cnt++;
         }
     }
-    if (cnt > 0) { g_dp_vel[0] = sx / cnt; g_dp_vel[1] = sy / cnt; g_dp_vel[2] = sz / cnt; }
+    if (cnt > 0) { g_dp_vel[0] = sx / cnt; g_dp_vel[1] = sy / cnt; g_dp_vel[2] = sz / cnt; return 1; }
+    return 0;
 }
 
 static void build_anchors(void) {
     build_prev_table(g_prev, g_prev_bk, &g_prev_cnt, &g_prev_ready);
     g_anc_cnt = 0;
-    int checked = 0;
-    for (int i = 0; i < g_rec_cnt && g_anc_cnt < ANC_CAP && checked < 96; i++) {
-        const struct DrawRec *r = &g_rec[i];
-        if (!r->valid || r->role != ROLE_WORLD || r->count < 30) continue;
-        checked++;
-        int dup = 0;
-        for (int j = 0; j < g_rec_cnt; j++) {
-            if (j == i || !g_rec[j].valid) continue;
-            const struct DrawRec *q = &g_rec[j];
-            if (q->vbo == r->vbo && q->ebo == r->ebo && q->count == r->count &&
-                q->first == r->first && q->indices == r->indices && q->pos_ptr == r->pos_ptr) {
-                dup = 1; break;
+    for (int pass = 0; pass < 3 && g_anc_cnt < ANC_CAP; pass++) {
+        if (pass == 2 && g_anc_cnt >= 4) break;
+        int checked = 0;
+        for (int i = 0; i < g_rec_cnt && g_anc_cnt < ANC_CAP && checked < 160; i++) {
+            const struct DrawRec *r = &g_rec[i];
+            if (!r->valid || r->role != ROLE_WORLD || r->count < (pass == 2 ? 60 : 30)) continue;
+            float ox = r->camrel_org[0], oy = r->camrel_org[1], oz = r->camrel_org[2];
+            float d2 = ox * ox + oy * oy + oz * oz;
+            int wid = find_wref_id(r);
+            if (pass == 0 && (wid < 0 || d2 < 625.0f)) continue;
+            if (pass == 1 && wid < 0) continue;
+            if (pass == 2 && d2 < 1600.0f) continue;
+            checked++;
+            int dup = 0;
+            for (int k = 0; k < g_anc_cnt; k++) {
+                const struct AncRec *ak = &g_anc[k];
+                if (ak->vbo == r->vbo && ak->ebo == r->ebo && ak->count == r->count &&
+                    ak->first == r->first && ak->indices == r->indices && ak->pos_ptr == r->pos_ptr) {
+                    dup = 1; break;
+                }
+                if (pass == 0 && r->vbo != 0 && ak->vbo == r->vbo) { dup = 1; break; }
             }
+            if (dup) continue;
+            for (int j = 0; j < g_rec_cnt; j++) {
+                if (j == i || !g_rec[j].valid) continue;
+                const struct DrawRec *q = &g_rec[j];
+                if (q->vbo == r->vbo && q->ebo == r->ebo && q->count == r->count &&
+                    q->first == r->first && q->indices == r->indices && q->pos_ptr == r->pos_ptr) {
+                    dup = 1; break;
+                }
+            }
+            if (dup) continue;
+            struct AncRec *a = &g_anc[g_anc_cnt++];
+            a->vbo = r->vbo; a->ebo = r->ebo; a->count = r->count;
+            a->first = r->first; a->indices = r->indices; a->pos_ptr = r->pos_ptr;
+            a->org[0] = ox; a->org[1] = oy; a->org[2] = oz;
         }
-        if (dup) continue;
-        struct AncRec *a = &g_anc[g_anc_cnt++];
-        a->vbo = r->vbo; a->ebo = r->ebo; a->count = r->count;
-        a->first = r->first; a->indices = r->indices; a->pos_ptr = r->pos_ptr;
-        a->org[0] = r->camrel_org[0];
-        a->org[1] = r->camrel_org[1];
-        a->org[2] = r->camrel_org[2];
     }
 }
 
@@ -2171,6 +2202,24 @@ static void fix_cam_from_world(void) {
     }
     if (dr_fix > 0.0005f) {
         g_cam = cb_wld;
+        g_wld_cam = cb_wld;
+        g_wld_cam_ok = 1;
+        g_wld_cam_f = g_frame_id;
+        if (g_sky_last_ok) {
+            g_sky_wld_dr = cam_rot_diff(&g_sky_last_cb, &cb_wld);
+            if (g_sky_wld_dr > 0.01f && g_sky_vec_logs < 6) {
+                g_sky_vec_logs++;
+                char sv[240];
+                snprintf(sv, sizeof(sv),
+                         "sky-wld-vec f=%u dr=%.4f sky_f=(%.2f,%.2f,%.2f) wld_f=(%.2f,%.2f,%.2f) sky_r=(%.2f,%.2f,%.2f) wld_r=(%.2f,%.2f,%.2f)",
+                         g_frame_id, g_sky_wld_dr,
+                         g_sky_last_cb.f[0], g_sky_last_cb.f[1], g_sky_last_cb.f[2],
+                         cb_wld.f[0], cb_wld.f[1], cb_wld.f[2],
+                         g_sky_last_cb.r[0], g_sky_last_cb.r[1], g_sky_last_cb.r[2],
+                         cb_wld.r[0], cb_wld.r[1], cb_wld.r[2]);
+                glog(sv);
+            }
+        }
         for (int i = 0; i < g_rec_cnt; i++) {
             struct DrawRec *r = &g_rec[i];
             if (!r->valid || !r->has_mvp || !is_persp_mat(r->mvp)) continue;
@@ -2439,8 +2488,8 @@ static void run_shadow_pass(void) {
     uint32_t sv_odp_fhit = g_st_odp_fhit, sv_odp_fmiss = g_st_odp_fmiss;
     float sv_odp_maxd = g_st_odp_maxd, sv_odp_maxdr = g_st_odp_maxdr;
     if (g_sh_obj_dp) {
-        update_dp_mode();
-        if (g_dp_smp_cnt < 2 && g_dp_locked &&
+        int dp_ok = update_dp_mode();
+        if (!dp_ok && g_dp_locked &&
             gf_abs(g_sh_dp[0]) < 16.0f && gf_abs(g_sh_dp[1]) < 16.0f && gf_abs(g_sh_dp[2]) < 16.0f) {
             g_dp_vel[0] = g_sh_dp[0]; g_dp_vel[1] = g_sh_dp[1]; g_dp_vel[2] = g_sh_dp[2];
         }
@@ -2467,6 +2516,11 @@ static void run_shadow_pass(void) {
         glog(mm);
     }
     g_lcam_ok = 0;
+    g_lcam_cand_ok = 0;
+    g_lcam_cand_wid = -1;
+    g_lcam_cand_wid2 = -1;
+    g_lcam_cand_cnt = 0;
+    if (g_wld_cam_ok && g_frame_id > g_wld_cam_f + 3u) g_wld_cam_ok = 0;
     g_lcand_cnt = 0;
     g_3d_world_draws = 0;
     g_world_seen = 0;
@@ -2947,7 +3001,10 @@ static void hook_UniformMatrix4fv(GLint loc, GLsizei count, GLboolean trans, con
         struct CamBasis tmp;
         if (g_vp_w >= 400 && g_vp_h >= 240 && g_vp_w * 4 >= g_max_vp_w * 3) {
             if (extract_cam(val, &tmp)) {
-                g_cam = tmp;
+                g_sky_last_cb = tmp;
+                g_sky_last_ok = 1;
+                if (g_wld_cam_ok && g_sky_wld_dr > 0.008f) g_cam = g_wld_cam;
+                else g_cam = tmp;
                 g_cam_valid = 1;
                 g_st_sky++;
                 if (!g_sky_ord) g_sky_ord = g_world_seen ? 2 : 1;
@@ -4467,17 +4524,63 @@ static void tsway_begin_frame(void) {
     g_tsway_frame = g_frame_id;
 }
 
+struct TsRejKey { GLuint prog, vbo; GLsizei count; int why; };
+static struct TsRejKey g_ts_rej_seen[32];
+static int g_ts_rej_cnt = 0;
+static int g_ts_child_r_cnt[6] = { 0 };
+static void ts_log_rej(GLuint prog, int role, GLsizei count, GLuint vbo, int why,
+                       float gd, float ez, int cf, float rv, float es, float dot) {
+    if (g_ts_rej_cnt >= 32 || g_frame_id < 40u) return;
+    for (int i = 0; i < g_ts_rej_cnt; i++) {
+        if (g_ts_rej_seen[i].prog == prog && g_ts_rej_seen[i].vbo == vbo &&
+            g_ts_rej_seen[i].count == count && g_ts_rej_seen[i].why == why) return;
+    }
+    g_ts_rej_seen[g_ts_rej_cnt].prog = prog;
+    g_ts_rej_seen[g_ts_rej_cnt].vbo = vbo;
+    g_ts_rej_seen[g_ts_rej_cnt].count = count;
+    g_ts_rej_seen[g_ts_rej_cnt].why = why;
+    g_ts_rej_cnt++;
+    char msg[240];
+    snprintf(msg, sizeof(msg),
+             "tsway-rej why=%d p=%u r=%d cnt=%d vbo=%u gd=%.1f ez=%.1f cf=%d rv=%.3f es=%.3f dot=%.2f",
+             why, prog, role, (int)count, vbo, gd, ez, cf, rv, es, dot);
+    glog(msg);
+}
+static int ts_near_grp(const float org[3], float *out_gd, float *out_ez) {
+    if (g_tgrp_cnt <= 0) return 0;
+    float best2 = 1e9f, bez = 99.0f;
+    for (int k = 0; k < g_tgrp_cnt; k++) {
+        float ex = org[0] - g_tgrp[k].P[0];
+        float ey = org[1] - g_tgrp[k].P[1];
+        float ez = org[2] - g_tgrp[k].P[2];
+        float d2 = ex * ex + ey * ey;
+        if (d2 < best2) { best2 = d2; bez = ez; }
+    }
+    if (out_gd) *out_gd = gf_sqrt(best2);
+    if (out_ez) *out_ez = bez;
+    return (best2 <= 256.0f && gf_abs(bez) <= 7.0f);
+}
+
 static int tsway_apply_before_draw(GLenum mode, GLsizei count, unsigned long idx_k) {
     if (!g_tsway_on || !g_cfg_enabled || g_in_sh_pass || !g_cam_valid || !g_cur_prog) return 0;
     if (g_tsway_amp <= 0.001f || count < 3) return 0;
     if (mode != GL_TRIANGLES && mode != GL_TRIANGLE_STRIP) return 0;
     if (g_vp_w < 400 || g_vp_h < 240 || (g_max_vp_w >= 400 && g_vp_w * 2 < g_max_vp_w)) return 0;
     struct ProgRec *pr = prog_slot(g_cur_prog);
-    if (!pr || !pr->has_mvp || !pr->is_persp || pr->loc_mvp < 0) return 0;
-    if (pr->role == ROLE_IGNORE || pr->role == ROLE_SKY) return 0;
-    if (gf_abs(g_cam.fx) < 1e-4f || gf_abs(g_cam.fy) < 1e-4f) return 0;
-
+    if (!pr) return 0;
     GLuint vbo = (pr->loc_pos >= 0 && pr->loc_pos < MAX_ATTR) ? g_attr[pr->loc_pos].vbo : 0;
+    if (pr->role == ROLE_SKY) return 0;
+    if (pr->role == ROLE_IGNORE) {
+        if (pr->is_persp && pr->has_mvp && g_tgrp_cnt > 0 && count >= 6)
+            ts_log_rej(pr->prog, pr->role, count, vbo, 1, -1.0f, 0.0f, 0, 0.0f, 0.0f, -2.0f);
+        return 0;
+    }
+    if (!pr->has_mvp || !pr->is_persp || pr->loc_mvp < 0) {
+        if (g_tgrp_cnt > 0 && count >= 6)
+            ts_log_rej(pr->prog, pr->role, count, vbo, 2, -1.0f, 0.0f, 0, 0.0f, 0.0f, -2.0f);
+        return 0;
+    }
+    if (gf_abs(g_cam.fx) < 1e-4f || gf_abs(g_cam.fy) < 1e-4f) return 0;
 
     if (g_tsway_frame != g_frame_id) tsway_begin_frame();
     int cur = g_tobj_cur;
@@ -4522,6 +4625,11 @@ static int tsway_apply_before_draw(GLenum mode, GLsizei count, unsigned long idx
         rec->last_rv[0] = rec->last_rv[1] = rec->last_rv[2] = 0.0f;
         rec->last_rv_spd = 0.0f;
         rec->conf = 0;
+        if (count >= 6) {
+            float _gd = 0.0f, _ez = 0.0f;
+            if (ts_near_grp(org, &_gd, &_ez))
+                ts_log_rej(pr->prog, pr->role, count, vbo, 3, _gd, _ez, 0, 0.0f, 0.0f, -2.0f);
+        }
         return 0;
     }
 
@@ -4553,23 +4661,33 @@ static int tsway_apply_before_draw(GLenum mode, GLsizei count, unsigned long idx
     }
 
     if (!g_ts_cam_ok || g_tgrp_cnt <= 0 || dist > 165.0f) return 0;
-    if (rec->conf < 4 || rec->last_rv_spd <= 0.030f || rec->ema_spd <= 0.030f) return 0;
+    if (rec->conf < 4 || rec->last_rv_spd <= 0.030f || rec->ema_spd <= 0.030f) {
+        if (count >= 6) {
+            float _gd = 0.0f, _ez = 0.0f;
+            if (ts_near_grp(org, &_gd, &_ez))
+                ts_log_rej(pr->prog, pr->role, count, vbo, (rec->conf < 4) ? 4 : 5,
+                           _gd, _ez, rec->conf, rec->last_rv_spd, rec->ema_spd, -2.0f);
+        }
+        return 0;
+    }
 
     int best_g = -1;
-    float best_gd2 = 110.25f; /* 10.5m radius XY */
+    float best_gd2 = 196.0f; /* v2.30: 14.0m radius XY (was 10.5m) */
     float best_dot = 0.0f;
+    float rej_dot = -2.0f;
     for (int k = 0; k < g_tgrp_cnt; k++) {
         struct TGrpRec *g = &g_tgrp[k];
         float ex = org[0] - g->P[0];
         float ey = org[1] - g->P[1];
         float ez = org[2] - g->P[2];
         float gd2 = ex * ex + ey * ey;
-        if (gd2 >= best_gd2 || gf_abs(ez) > 5.0f) continue;
+        if (gd2 >= best_gd2 || gf_abs(ez) > 6.5f) continue; /* v2.30: was 5.0m */
         float spd_diff = gf_abs(rec->ema_spd - g->ema_spd);
         if (spd_diff > 0.05f + 0.30f * g->ema_spd) continue;
         float rv_dot = (rec->last_rv[0] * g->ema_vel[0] +
                         rec->last_rv[1] * g->ema_vel[1] +
                         rec->last_rv[2] * g->ema_vel[2]) / (rec->last_rv_spd * g->ema_spd);
+        if (rv_dot > rej_dot) rej_dot = rv_dot;
         if (rv_dot < 0.78f) continue;
         float ev_dot = (rec->ema_vel[0] * g->ema_vel[0] +
                         rec->ema_vel[1] * g->ema_vel[1] +
@@ -4585,7 +4703,15 @@ static int tsway_apply_before_draw(GLenum mode, GLsizei count, unsigned long idx
             best_g = k;
         }
     }
-    if (best_g < 0) return 0;
+    if (best_g < 0) {
+        if (count >= 6) {
+            float _gd = 0.0f, _ez = 0.0f;
+            if (ts_near_grp(org, &_gd, &_ez))
+                ts_log_rej(pr->prog, pr->role, count, vbo, 6,
+                           _gd, _ez, rec->conf, rec->last_rv_spd, rec->ema_spd, rej_dot);
+        }
+        return 0;
+    }
 
     struct TGrpRec *g = &g_tgrp[best_g];
     if (gf_abs(g->roll) < 1e-5f && gf_abs(g->bob_z) < 1e-5f) return 0;
@@ -4639,8 +4765,10 @@ static int tsway_apply_before_draw(GLenum mode, GLsizei count, unsigned long idx
     memcpy(g_ts_saved_mvp, pr->last_mvp, sizeof(g_ts_saved_mvp));
     C_ORIG(UniformMatrix4fv, pr->loc_mvp, 1, GL_FALSE, smvp);
 
+    int r_idx = (pr->role >= 0 && pr->role < 6) ? pr->role : 0;
     if ((count < g_tsway_min_cnt || pr->role != ROLE_WORLD) &&
-        g_ts_child_logs < 16 && (g_frame_id - g_ts_last_child_f) >= 20) {
+        g_ts_child_r_cnt[r_idx] < 6 && g_ts_child_logs < 28 && (g_frame_id - g_ts_last_child_f) >= 10) {
+        g_ts_child_r_cnt[r_idx]++;
         g_ts_child_logs++;
         g_ts_last_child_f = g_frame_id;
         char cmsg[240];
@@ -4701,19 +4829,46 @@ static void mb_try_before_hud(GLsizei count) {
 }
 
 static void live_cam_sync_draw(int rec_idx) {
-    (void)rec_idx; return; /* v2.22: disabled rogue 67deg live-cam lock */
     if (rec_idx < 0 || rec_idx >= g_rec_cnt) return;
     struct DrawRec *r = &g_rec[rec_idx];
     if (!r->valid || r->role != ROLE_WORLD || !r->has_mvp || !is_persp_mat(r->mvp)) return;
-    if (find_wref_id(r) < 0) return;
+    int wid = find_wref_id(r);
+    if (wid < 0) return;
     struct CamBasis cb;
     if (!extract_cam(r->mvp, &cb)) return;
     if (gf_abs(cb.r[2]) > 0.03f) return;
-    if (gf_abs(cb.fx - g_cam.fx) > g_cam.fx * 0.02f ||
-        gf_abs(cb.fy - g_cam.fy) > g_cam.fy * 0.02f) return;
+    const struct CamBasis *ref_cb = g_wld_cam_ok ? &g_wld_cam : &g_cam;
+    if (gf_abs(cb.fx - ref_cb->fx) > ref_cb->fx * 0.02f ||
+        gf_abs(cb.fy - ref_cb->fy) > ref_cb->fy * 0.02f) return;
+    if (!g_lcam_ok) {
+        if (!g_lcam_cand_ok) {
+            g_lcam_cand_ok = 1;
+            g_lcam_cand_wid = wid;
+            g_lcam_cand_wid2 = -1;
+            g_lcam_cand_cnt = 1;
+            g_lcam_cand_cb = cb;
+            return;
+        }
+        if (wid == g_lcam_cand_wid || wid == g_lcam_cand_wid2) return;
+        if (cam_rot_diff(&cb, &g_lcam_cand_cb) > 0.0015f) {
+            g_lcam_cand_wid = wid;
+            g_lcam_cand_wid2 = -1;
+            g_lcam_cand_cnt = 1;
+            g_lcam_cand_cb = cb;
+            return;
+        }
+        if (g_lcam_cand_cnt == 1) g_lcam_cand_wid2 = wid;
+        g_lcam_cand_cnt++;
+        if (g_lcam_cand_cnt >= 3 || !g_wld_cam_ok || cam_rot_diff(&cb, &g_wld_cam) <= 0.40f) {
+            g_lcam_ok = 1;
+        } else {
+            return;
+        }
+    } else if (cam_rot_diff(&cb, &g_cam) > 0.0015f) {
+        return;
+    }
     float dr = cam_rot_diff(&cb, &g_cam);
     g_cam = cb;
-    g_lcam_ok = 1;
     if (dr <= 0.0005f) return;
     build_camrel_ex(&cb, r->mvp, r->camrel);
     r->camrel_org[0] = r->camrel[12];
