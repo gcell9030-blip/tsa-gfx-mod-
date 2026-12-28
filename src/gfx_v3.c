@@ -2396,7 +2396,9 @@ static void hook_FrontFace(GLenum mode) {
 }
 
 static void hook_Clear(GLbitfield mask) {
-    if (!g_in_pass && (mask & GL_COLOR_BUFFER_BIT) && (mask & GL_DEPTH_BUFFER_BIT)) {
+    static GLbitfield s_last_cm = 0xffffffffu; static int s_cm_log = 0;
+    if (!g_in_pass && s_cm_log < 6 && mask != s_last_cm) { char cm[96]; s_last_cm = mask; s_cm_log++; snprintf(cm, sizeof(cm), "clr mask=0x%x vp=%dx%d fc=%d w=%d", (unsigned)mask, (int)g_vp_w, (int)g_vp_h, g_frame_composited, g_world_draws); glog(cm); }
+    if (!g_in_pass && (((mask & (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)) == (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)) || ((mask & GL_DEPTH_BUFFER_BIT) && g_frame_composited))) {
         if (g_vp_w >= 400 && g_vp_h >= 240 && (g_max_vp_w < 400 || g_vp_w * 4 >= g_max_vp_w * 3)) {
             begin_new_frame_state();
         }
