@@ -1476,6 +1476,72 @@ static int init_shadow_gl(void) {
             glog(fmsg);
         }
     }
+    {
+        const char *gv = (const char *)glGetString(GL_VERSION);
+        const char *gr = (const char *)glGetString(GL_RENDERER);
+        const char *ge = (const char *)glGetString(GL_EXTENSIONS);
+        GLint smp = 0, max_ts = 0;
+        glGetIntegerv(GL_SAMPLES, &smp);
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_ts);
+        char pmsg[320];
+        snprintf(pmsg, sizeof(pmsg), "def-probe ver=[%s] ren=[%s] samples=%d max_ts=%d",
+                 gv ? gv : "null", gr ? gr : "null", (int)smp, (int)max_ts);
+        glog(pmsg);
+        if (ge) {
+            snprintf(pmsg, sizeof(pmsg),
+                     "def-probe ext dtex=%d pds=%d deriv=%d d24=%d d32=%d hflt=%d flt=%d disc=%d msrt=%d",
+                     strstr(ge, "GL_OES_depth_texture") != NULL,
+                     strstr(ge, "GL_OES_packed_depth_stencil") != NULL,
+                     strstr(ge, "GL_OES_standard_derivatives") != NULL,
+                     strstr(ge, "GL_OES_depth24") != NULL,
+                     strstr(ge, "GL_OES_depth32") != NULL,
+                     strstr(ge, "GL_OES_texture_half_float") != NULL,
+                     strstr(ge, "GL_OES_texture_float") != NULL,
+                     strstr(ge, "GL_EXT_discard_framebuffer") != NULL,
+                     strstr(ge, "GL_EXT_multisampled_render_to_texture") != NULL);
+            glog(pmsg);
+        }
+        GLint p_fbo = 0, p_tex = 0;
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &p_fbo);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &p_tex);
+        GLuint tc = 0, td = 0, tf = 0;
+        glGenTextures(1, &tc);
+        glGenTextures(1, &td);
+        glGenFramebuffers(1, &tf);
+        C_ORIG(BindTexture, GL_TEXTURE_2D, tc);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindFramebuffer(GL_FRAMEBUFFER, tf);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tc, 0);
+
+        C_ORIG(BindTexture, GL_TEXTURE_2D, td);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, 256, 256, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, td, 0);
+        GLenum st_u32 = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, 256, 256, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, NULL);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, td, 0);
+        GLenum st_u16 = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+        GLenum st_donly = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)p_fbo);
+        C_ORIG(BindTexture, GL_TEXTURE_2D, (GLuint)p_tex);
+        glDeleteFramebuffers(1, &tf);
+        glDeleteTextures(1, &td);
+        glDeleteTextures(1, &tc);
+        snprintf(pmsg, sizeof(pmsg), "def-probe fbo u32=0x%x u16=0x%x donly=0x%x",
+                 (unsigned)st_u32, (unsigned)st_u16, (unsigned)st_donly);
+        glog(pmsg);
+    }
     build_light_mat();
     g_sh_init_ok = 1;
     char msg[128];
@@ -2943,6 +3009,20 @@ static void hook_UseProgram(GLuint program) {
     g_cur_prog = program;
     if (!g_cfg_enabled || g_in_sh_pass || program == 0) return;
     struct ProgRec *pr = prog_slot(program);
+    if (g_frame_id == 60u && pr) {
+        static int s_ord_cnt = 0;
+        static GLuint s_ord_last_p = 0;
+        if (s_ord_cnt < 40 && program != s_ord_last_p) {
+            s_ord_last_p = program;
+            s_ord_cnt++;
+            GLint _fbo = 0;
+            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &_fbo);
+            char omsg[128];
+            snprintf(omsg, sizeof(omsg), "def-ord f=60 #%d p=%u r=%d persp=%d fbo=%d vp=%dx%d",
+                     s_ord_cnt, program, pr->role, pr->is_persp, (int)_fbo, g_vp_w, g_vp_h);
+            glog(omsg);
+        }
+    }
     if (pr->ver != g_prog_ver) {
         pr->ver = g_prog_ver;
         pr->loc_time = glGetUniformLocation(program, "uGfxTime");
