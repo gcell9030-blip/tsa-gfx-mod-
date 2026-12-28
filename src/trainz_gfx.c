@@ -168,7 +168,7 @@ static float g_gi_str = 0.00f;
 static float g_scat_str = 0.25f;
 static float g_grade_str = 0.00f;
 static float g_sh_lift = 0.00f;
-static int g_sh_skip_alpha_nocut = 0;
+static int g_sh_skip_alpha_nocut = 1;
 static int g_sh_obj_dp = 1;
 static int g_sh_exact_prev = 1;
 static int g_sh_fix_cam = 1;
@@ -727,7 +727,7 @@ static void load_cfg(void) {
     }
     char msg[600];
     snprintf(msg, sizeof(msg),
-             "=== TrainzGfx v2.31 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fxc=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
+             "=== TrainzGfx v2.32 mode=%d sz=%d rng=%.0f frng=%.0f dep=%.0f foc=%.2f auto=%d flipn=%d acut=%.2f str=%.2f bias=%.4f pf=%.1f pu=%.1f odp=%d exp=%d fxc=%d fog=%d(%.0f-%.0f,d=%.2f,c=%.1f) tsway=%d(a=%.2f,s=%.2f,mc=%d,ax=%d) aa=%d af=%d fx(gi=%.2f,sc=%.2f,gr=%.2f,lf=%.2f,skan=%d) rf(sp=%.2f,gl=%.2f,fr=%.2f,ig=%.2f) col(b=%.2f,c=%.2f,g=%.2f,s=%.2f) sun=(%.2f,%.2f,%.2f) ===",
              g_shadow_mode, g_sh_size, g_sh_range, g_sh_far_range, g_sh_depth, g_sh_focus, g_sh_sun_auto,
              g_sh_auto_flip_neg, g_sh_alpha_cut, g_sh_str, g_sh_bias, g_sh_poly_f, g_sh_poly_u, g_sh_obj_dp, g_sh_exact_prev, g_sh_fix_cam,
              g_fog_on, g_fog_start, g_fog_end, g_fog_density, g_fog_curve,
@@ -1077,7 +1077,7 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "  if (nl2 > 1e-4) {\n"
         "    mediump vec3 wn = vGfxWNorm / sqrt(nl2);\n"
         "    GFX_HP float ndl = clamp(dot(wn, uGfxSunDir), 0.0, 1.0);\n"
-        "    nBiasMul = 1.15 + 2.40 * (1.0 - ndl);\n"
+        "    nBiasMul = 1.05 + 1.35 * (1.0 - ndl);\n"
         "  }\n"
         "  GFX_HP float inN = (sp.x > 0.006 && sp.x < 0.994 && sp.y > 0.006 && sp.y < 0.994 && sp.z > 0.001 && sp.z < 0.999) ? 1.0 : 0.0;\n"
         "  GFX_HP float wN = 0.0;\n"
@@ -1142,7 +1142,14 @@ static char *inject_fs_shadow(const char *src, size_t len) {
         "  } else {\n"
         "    mediump vec3 baseCol = gl_FragColor.rgb;\n"
         "    mediump float shLum = dot(baseCol, vec3(0.299, 0.587, 0.114));\n"
-        "    mediump float shW = mix(0.22, 1.0, smoothstep(0.14, 0.52, shLum));\n"
+        "    mediump float shNdlW = 1.0;\n"
+        "    mediump float snl2 = dot(vGfxWNorm, vGfxWNorm);\n"
+        "    if (snl2 > 1e-4) {\n"
+        "      mediump vec3 swn = vGfxWNorm / sqrt(snl2);\n"
+        "      mediump float sndl = dot(swn, uGfxSunDir);\n"
+        "      shNdlW = mix(0.18, 1.0, smoothstep(-0.08, 0.28, sndl));\n"
+        "    }\n"
+        "    mediump float shW = mix(0.22, 1.0, smoothstep(0.14, 0.52, shLum)) * shNdlW;\n"
         "    mediump float shEff = uGfxShStr * shW;\n"
         "    mediump float shMul = mix(1.0 - shEff, 1.0, gfxs);\n"
         "    lowp vec3 shTint = mix(vec3(0.95, 0.97, 1.0), vec3(1.0), mix(1.0, gfxs, shW));\n"
@@ -1303,9 +1310,9 @@ static int init_shadow_gl(void) {
         "void main(){\n"
         "  float dz = 0.0005;\n"
         "#ifdef GL_OES_standard_derivatives\n"
-        "  dz = min(abs(dFdx(vDepth)) + abs(dFdy(vDepth)), 0.006);\n"
+        "  dz = min(abs(dFdx(vDepth)) + abs(dFdy(vDepth)), 0.0025);\n"
         "#endif\n"
-        "  float f = clamp(vDepth + dz * 1.65 + 0.00028, 0.0, 0.99998) * 255.0;\n"
+        "  float f = clamp(vDepth + dz * 1.25 + 0.00020, 0.0, 0.99998) * 255.0;\n"
         "  float fl = floor(f);\n"
         "  gl_FragColor = vec4(fl * (1.0 / 255.0), f - fl, 0.0, 1.0);\n"
         "}\n";
@@ -1752,11 +1759,7 @@ static int update_dp(GLsizei count, GLint first, const void *indices,
 static float eff_sh_bias_ex(float range, float depth, int sz_px, float scale_mul) {
     float sz = gf_clamp(gf_abs(g_sun_dir[2]), 0.06f, 1.0f);
     float s2 = gf_clamp(1.0f - sz * sz, 0.0f, 1.0f);
-    float r = 0.0f;
-    if (s2 > 1e-6f) {
-        r = 0.5f;
-        for (int i = 0; i < 6; i++) r = 0.5f * (r + s2 / r);
-    }
+    float r = (s2 > 1e-6f) ? gf_sqrt(s2) : 0.0f;
     float tan_th = gf_clamp(r / sz, 0.0f, 4.5f);
     float texel_w = (2.0f * range) / (float)(sz_px > 0 ? sz_px : 1024);
     int is_far = (range > 150.0f);
@@ -2703,6 +2706,8 @@ static void hook_CompileShader(GLuint shader) {
 
 static void hook_AttachShader(GLuint program, GLuint shader) {
     C_ORIG(AttachShader, program, shader);
+    char ign_name[64];
+    ign_name[0] = '\0';
     pthread_mutex_lock(&g_mu);
     struct ShRec *s = sh_slot(shader);
     if (s->id == shader && s->name[0]) {
@@ -2711,7 +2716,10 @@ static void hook_AttachShader(GLuint program, GLuint shader) {
         const char *n = s->name;
         if (strcmp(n, "vsSkyBox.vsh") == 0 || strcmp(n, "fsSkyBox.fsh") == 0) p->role = ROLE_SKY;
         else if (strstr(n, "Water") || strcmp(n, "vsPassThrough.vsh") == 0 ||
-                 strcmp(n, "vsDiUI.vsh") == 0 || strcmp(n, "fsDiUI.fsh") == 0) p->role = ROLE_IGNORE;
+                 strcmp(n, "vsDiUI.vsh") == 0 || strcmp(n, "fsDiUI.fsh") == 0) {
+            p->role = ROLE_IGNORE;
+            snprintf(ign_name, sizeof(ign_name), "%s", n);
+        }
         else if (p->role != ROLE_IGNORE && p->role != ROLE_SKY) {
             if (strcmp(n, "vs3DCoreGLSLMaterial.vsh") == 0) { p->role = ROLE_WORLD_SKIN; p->is_skinned = s->is_skinned; }
             else if (s->is_alpha) p->role = ROLE_ALPHA;
@@ -2719,6 +2727,13 @@ static void hook_AttachShader(GLuint program, GLuint shader) {
         }
     }
     pthread_mutex_unlock(&g_mu);
+    static int s_ign_logs = 0;
+    if (ign_name[0] && s_ign_logs < 16) {
+        s_ign_logs++;
+        char imsg[140];
+        snprintf(imsg, sizeof(imsg), "ign-prog p=%u sh=%s", program, ign_name);
+        glog(imsg);
+    }
 }
 
 static void hook_LinkProgram(GLuint program) {
@@ -2856,7 +2871,8 @@ static void sync_prog_shadow(struct ProgRec *pr) {
         const float *sv = g_live_sun_valid ? g_live_sun : g_sun_dir;
         float sx = sv[0], sy = sv[1], sz = sv[2];
         if (g_sh_sun_flip) { sx = -sx; sy = -sy; sz = -sz; }
-        else if (g_sh_auto_flip_neg && sz < 0.0f) { sx = -sx; sy = -sy; sz = -sz; }
+        else if (g_sh_auto_flip_neg && sz < -0.02f) { sx = -sx; sy = -sy; sz = -sz; }
+        if (sz > 0.02f && sz < 0.06f) sz = 0.06f;
         float sl = gf_sqrt(sx * sx + sy * sy + sz * sz);
         if (sl > 1e-4f) { sx /= sl; sy /= sl; sz /= sl; }
         else { sx = 0.42f; sy = 0.58f; sz = 0.70f; }
@@ -2879,7 +2895,7 @@ static void sync_prog_shadow(struct ProgRec *pr) {
         }
     }
     if (g_shadow_mode > 0 && g_cam_valid && pr->has_mvp && pr->is_persp && pr->loc_to_sh >= 0) {
-        build_to_shadow(pr->last_mvp, pr->last_to_sh, 1);
+        build_to_shadow(pr->last_mvp, pr->last_to_sh, pr->role == ROLE_WORLD);
         C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
     }
     if (g_cam_valid && pr->has_mvp && pr->is_persp && pr->loc_nmat >= 0) {
@@ -3073,7 +3089,8 @@ static void hook_UniformMatrix4fv(GLint loc, GLsizei count, GLboolean trans, con
         const float *sv = g_live_sun_valid ? g_live_sun : g_sun_dir;
         float sx = sv[0], sy = sv[1], sz = sv[2];
         if (g_sh_sun_flip) { sx = -sx; sy = -sy; sz = -sz; }
-        else if (g_sh_auto_flip_neg && sz < 0.0f) { sx = -sx; sy = -sy; sz = -sz; }
+        else if (g_sh_auto_flip_neg && sz < -0.02f) { sx = -sx; sy = -sy; sz = -sz; }
+        if (sz > 0.02f && sz < 0.06f) sz = 0.06f;
         float sl = gf_sqrt(sx * sx + sy * sy + sz * sz);
         if (sl > 1e-4f) { sx /= sl; sy /= sl; sz /= sl; }
         else { sx = 0.42f; sy = 0.58f; sz = 0.70f; }
@@ -3097,7 +3114,7 @@ static void hook_UniformMatrix4fv(GLint loc, GLsizei count, GLboolean trans, con
         }
     }
         if (g_cam_valid && pr->is_persp && pr->loc_to_sh >= 0) {
-            build_to_shadow(val, pr->last_to_sh, 1);
+            build_to_shadow(val, pr->last_to_sh, pr->role == ROLE_WORLD);
             C_ORIG(UniformMatrix4fv, pr->loc_to_sh, 1, GL_FALSE, pr->last_to_sh);
         }
         if (g_cam_valid && pr->is_persp && pr->loc_to_sh_far >= 0 && g_sh_far_on && g_sh_far_ready) {
@@ -3149,7 +3166,7 @@ static void apply_sun_vote(const float v[3], GLuint prog, int role, int weight, 
         } else if (g_sun_jump_last_frame != g_frame_id) {
             g_sun_jump_last_frame = g_frame_id;
             g_sun_jump_cnt++;
-            if (g_sun_jump_cnt >= 2) {
+            if (g_sun_jump_cnt >= 6) {
                 g_live_sun[0] = v[0]; g_live_sun[1] = v[1]; g_live_sun[2] = v[2];
                 g_sun_jump_cnt = 0;
                 if (g_sun_pick_logs < 24) {
@@ -3196,7 +3213,7 @@ static void finalize_sun_vote(void) {
     int best_score = -1;
     for (int i = 0; i < g_vote_cnt; i++) {
         int score = g_vote_b[i].weight;
-        if (g_vote_b[i].is_world && score >= 4) score += 1000;
+        if (g_vote_b[i].is_world && score >= 8) score += 1000;
         if (score > best_score) {
             best_score = score;
             best_i = i;
@@ -4722,7 +4739,7 @@ static int tsway_apply_before_draw(GLenum mode, GLsizei count, unsigned long idx
     }
 
     int best_g = -1;
-    float best_gd2 = 196.0f; /* v2.30: 14.0m radius XY (was 10.5m) */
+    float best_gd2 = 256.0f; /* v2.32: synced with ts_near_grp 16.0m */
     float best_dot = 0.0f;
     float rej_dot = -2.0f;
     for (int k = 0; k < g_tgrp_cnt; k++) {
@@ -4731,23 +4748,32 @@ static int tsway_apply_before_draw(GLenum mode, GLsizei count, unsigned long idx
         float ey = org[1] - g->P[1];
         float ez = org[2] - g->P[2];
         float gd2 = ex * ex + ey * ey;
-        if (gd2 >= best_gd2 || gf_abs(ez) > 6.5f) continue; /* v2.30: was 5.0m */
+        if (gd2 >= best_gd2 || gf_abs(ez) > 7.0f) continue; /* v2.32: synced with ts_near_grp */
         float spd_diff = gf_abs(rec->ema_spd - g->ema_spd);
-        if (spd_diff > 0.05f + 0.30f * g->ema_spd) continue;
+        float rv_spd_diff = gf_abs(rec->last_rv_spd - g->ema_spd);
+        float spd_lim = 0.05f + 0.30f * g->ema_spd;
+        if (spd_diff > spd_lim && rv_spd_diff > spd_lim) continue;
         float rv_dot = (rec->last_rv[0] * g->ema_vel[0] +
                         rec->last_rv[1] * g->ema_vel[1] +
                         rec->last_rv[2] * g->ema_vel[2]) / (rec->last_rv_spd * g->ema_spd);
         if (rv_dot > rej_dot) rej_dot = rv_dot;
-        if (rv_dot < 0.78f) continue;
+        float min_rv_dot = (rec->conf >= 8) ? 0.65f : 0.78f;
+        if (rv_dot < min_rv_dot) continue;
         float ev_dot = (rec->ema_vel[0] * g->ema_vel[0] +
                         rec->ema_vel[1] * g->ema_vel[1] +
                         rec->ema_vel[2] * g->ema_vel[2]) / (rec->ema_spd * g->ema_spd);
-        if (ev_dot < 0.80f) continue;
+        if (ev_dot < 0.78f) continue;
         float dvx = rec->ema_vel[0] - g->ema_vel[0];
         float dvy = rec->ema_vel[1] - g->ema_vel[1];
         float dvz = rec->ema_vel[2] - g->ema_vel[2];
+        float rvx = rec->last_rv[0] - g->ema_vel[0];
+        float rvy = rec->last_rv[1] - g->ema_vel[1];
+        float rvz = rec->last_rv[2] - g->ema_vel[2];
         float tol = 0.06f + 0.32f * g->ema_spd;
-        if (dvx * dvx + dvy * dvy + dvz * dvz <= tol * tol) {
+        float tol_rv = 0.08f + 0.36f * g->ema_spd;
+        int ok_ema = (dvx * dvx + dvy * dvy + dvz * dvz <= tol * tol);
+        int ok_rv = (rv_dot >= 0.85f && (rvx * rvx + rvy * rvy + rvz * rvz <= tol_rv * tol_rv));
+        if (ok_ema || ok_rv) {
             best_gd2 = gd2;
             best_dot = rv_dot;
             best_g = k;
@@ -4816,8 +4842,8 @@ static int tsway_apply_before_draw(GLenum mode, GLsizei count, unsigned long idx
     C_ORIG(UniformMatrix4fv, pr->loc_mvp, 1, GL_FALSE, smvp);
 
     int r_idx = (pr->role >= 0 && pr->role < 6) ? pr->role : 0;
-    if ((count < g_tsway_min_cnt || pr->role != ROLE_WORLD) &&
-        g_ts_child_r_cnt[r_idx] < 6 && g_ts_child_logs < 28 && (g_frame_id - g_ts_last_child_f) >= 10) {
+    if ((count < g_tsway_min_cnt || pr->role != ROLE_WORLD || vbo == 598u || vbo == 616u) &&
+        g_ts_child_r_cnt[r_idx] < 12 && g_ts_child_logs < 40 && (g_frame_id - g_ts_last_child_f) >= 10) {
         g_ts_child_r_cnt[r_idx]++;
         g_ts_child_logs++;
         g_ts_last_child_f = g_frame_id;
