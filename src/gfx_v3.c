@@ -338,9 +338,11 @@ static int   g_base_saved = 0, g_base_sh_mode = 1, g_base_fog_on = 0;
 static float g_base_fog_start = 90.0f, g_base_fog_end = 260.0f;
 static int   g_ui_override = 0, g_ui_dirty = 0;
 static int   g_pend_mask = 0, g_pend_res = 100, g_pend_sh = 512;
-static float g_pend_far = 0.0f;
+static uint32_t g_pend_far = 0;
+static inline uint32_t f2u32(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+static inline float u322f(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
 static int   g_mir_res = 100, g_mir_sh = 512;
-static float g_mir_far = 0.0f;
+static uint32_t g_mir_far = 0;
 
 struct RT3D { GLuint fbo, tex, rbo; int w, h; };
 static struct RT3D g_rt_3d = {0, 0, 0, 0, 0};
@@ -481,7 +483,7 @@ static void apply_pending_ui(void) {
         g_ui_override = 1;
     }
     if (m & 4) {
-        float fc = __atomic_load_n(&g_pend_far, __ATOMIC_RELAXED);
+        float fc = u322f(__atomic_load_n(&g_pend_far, __ATOMIC_RELAXED));
         if (fc <= 0.0f) {
             g_far_clip = 0.0f;
             g_fog_on = g_base_fog_on;
@@ -499,7 +501,7 @@ static void apply_pending_ui(void) {
     }
     __atomic_store_n(&g_mir_res, g_res_scale, __ATOMIC_RELEASE);
     __atomic_store_n(&g_mir_sh, g_shadow_mode > 0 ? g_sh_size : 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_mir_far, g_far_clip, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_mir_far, f2u32(g_far_clip), __ATOMIC_RELEASE);
     if (m & 7) save_ui_cfg();
     char um[128];
     snprintf(um, sizeof(um), "v3-ui res=%d sh=%d(m=%d) far=%.0f fog=%d(%.0f-%.0f)",
@@ -532,13 +534,13 @@ __attribute__((visibility("default"))) int tsagfx_get_shadow_size(void) {
 __attribute__((visibility("default"))) void tsagfx_set_far_clip(float dist) {
     if (dist > 0.0f) { if (dist < 150.0f) dist = 150.0f; if (dist > 20000.0f) dist = 20000.0f; }
     else dist = 0.0f;
-    __atomic_store_n(&g_pend_far, dist, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_mir_far, dist, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_pend_far, f2u32(dist), __ATOMIC_RELEASE);
+    __atomic_store_n(&g_mir_far, f2u32(dist), __ATOMIC_RELEASE);
     __atomic_fetch_or(&g_pend_mask, 4, __ATOMIC_ACQ_REL);
     __atomic_store_n(&g_ui_dirty, 1, __ATOMIC_RELEASE);
 }
 __attribute__((visibility("default"))) float tsagfx_get_far_clip(void) {
-    return __atomic_load_n(&g_mir_far, __ATOMIC_ACQUIRE);
+    return u322f(__atomic_load_n(&g_mir_far, __ATOMIC_ACQUIRE));
 }
 __attribute__((visibility("default"))) void tsagfx_reset_video(void) {
     __atomic_fetch_or(&g_pend_mask, 8, __ATOMIC_ACQ_REL);
@@ -652,7 +654,7 @@ static void load_cfg(void) {
     if (g_res_scale > 100) g_res_scale = 100;
     __atomic_store_n(&g_mir_res, g_res_scale, __ATOMIC_RELEASE);
     __atomic_store_n(&g_mir_sh, g_shadow_mode > 0 ? g_sh_size : 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_mir_far, g_far_clip, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_mir_far, f2u32(g_far_clip), __ATOMIC_RELEASE);
 }
 
 /* ---------- String helpers & read-only shader classification ---------- */
