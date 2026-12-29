@@ -319,6 +319,9 @@ static float g_sh_fade_dist = 180.0f;
 static int   g_sh_force_rgba = 0;
 
 static int   g_sh_sun_auto = 1;
+static int   g_ssao_on = 1;
+static float g_ssao_str = 0.65f;
+static float g_ssao_rad = 0.60f;
 static int   g_sh_sun_flip = 0;
 static int   g_sh_auto_flip_neg = 0;
 static float g_sun_cfg[3] = { 0.45f, 0.78f, 0.42f };
@@ -654,6 +657,9 @@ static void load_cfg(void) {
         else if (strcmp(k, "shadow_skip_alpha_nocut") == 0) g_sh_skip_alpha_nocut = atoi(v) != 0;
         else if (strcmp(k, "shadow_alpha_cut") == 0) g_sh_alpha_cut = strtof(v, NULL);
         else if (strcmp(k, "shadow_fade_dist") == 0) g_sh_fade_dist = strtof(v, NULL);
+        else if (strcmp(k, "ssao_on") == 0) g_ssao_on = atoi(v) != 0;
+        else if (strcmp(k, "ssao_strength") == 0) g_ssao_str = strtof(v, NULL);
+        else if (strcmp(k, "ssao_radius") == 0) g_ssao_rad = strtof(v, NULL);
         else if (strcmp(k, "shadow_force_rgba") == 0) g_sh_force_rgba = atoi(v) != 0;
         else if (strcmp(k, "shadow_sun_auto") == 0) g_sh_sun_auto = atoi(v) != 0;
         else if (strcmp(k, "shadow_sun_flip") == 0) g_sh_sun_flip = atoi(v) != 0;
@@ -1386,6 +1392,7 @@ static const char *FS_COMP =
     "uniform vec4  uShParams;\n"
     "uniform vec4  uShOpts;\n"
     "uniform vec4  uShExtras;\n"
+    "uniform vec3  uSsao;\n"
     "varying vec2  vUV;\n"
     "\n"
     "float unpack24(vec4 c) {\n"
@@ -1408,9 +1415,19 @@ static const char *FS_COMP =
     "    float z_view = -uProjZ.y / (z_ndc + uProjZ.x);\n"
     "    float z_dist = max(-z_view, 0.01);\n"
     "    vec2 ndc = uv * 2.0 - 1.0;\n"
-    "    vec3 ray = vec3((ndc.x - uProjParams.z) / uProjParams.x,\n"
-    "                    (ndc.y - uProjParams.w) / uProjParams.y, -1.0);\n"
+    "    vec3 ray = vec3((ndc.x + uProjParams.z) / uProjParams.x,\n"
+    "                    (ndc.y + uProjParams.w) / uProjParams.y, -1.0);\n"
     "    return ray * z_dist;\n"
+    "}\n"
+    "float ssaoTap(vec2 uv, vec3 pV, vec3 nV, float R) {\n"
+    "    vec2 sUV = clamp(uv, vec2(0.001), vec2(0.999));\n"
+    "    float dS = readSceneD(sUV);\n"
+    "    if (dS <= 0.0001 || dS >= 0.9998) return 0.0;\n"
+    "    vec3 v = reconViewPos(sUV, dS) - pV;\n"
+    "    float distS = length(v);\n"
+    "    float vn = dot(v, nV) / max(distS, 0.001);\n"
+    "    float rc = 1.0 - smoothstep(R * 0.5, R * 2.0, distS);\n"
+    "    return max(0.0, vn - 0.14) * rc;\n"
     "}\n"
     "float sampleShadowPCF(int isFar, vec3 coord, float bias) {\n"
     "    float texel = (isFar == 1) ? uShTexel.y : uShTexel.x;\n"
@@ -1462,10 +1479,10 @@ static const char *FS_COMP =
     "    float ndotl = dot(nV, uSunDirView);\n"
     "    float edgeKeep = smoothstep(0.35, 1.2, maxJump / max(dist * 0.02, 0.08));\n"
     "    float rawFace = smoothstep(-0.08, 0.22, ndotl);\n"
-    "    float minFace = mix(1.0, 0.35, smoothstep(4.0, 12.0, dist));\n"
+    "    float minFace = 1.0 - smoothstep(4.0, 7.0, dist);\n"
     "    float faceFade = max(max(rawFace, edgeKeep), minFace);\n"
     "    float slope = clamp(1.0 - max(ndotl, 0.0), 0.0, 1.0);\n"
-    "    float dK = max(smoothstep(4.0, 28.0, dist), 0.65);\n"
+    "    float dK = smoothstep(4.0, 28.0, dist);\n"
     "    float biasBase = uShParams.y * (0.65 + slope * uShParams.z);\n"
     "    float biasN = biasBase * mix(0.20, 1.0, dK);\n"
     "    float biasF = biasBase * 1.45;\n"
@@ -1500,6 +1517,24 @@ static const char *FS_COMP =
     "    vec3 mul = vec3(1.0 - s * (1.0 + t * 0.6),\n"
     "                    1.0 - s * (1.0 + t * 0.1),\n"
     "                    1.0 - s * max(1.0 - t * 1.1, 0.35));\n"
+    "    if (uSsao.x > 0.5 && uSsao.y > 0.001 && dist < 105.0) {\n"
+    "        float R = uSsao.z;\n"
+    "        vec2 uvR = clamp(R * 0.5 * abs(uProjParams.xy) / max(-pV.z, 0.25), uSceneTexel * 2.0, vec2(0.035));\n"
+    "        vec2 uvH = uvR * 0.55;\n"
+    "        vec2 uvD = uvR * 0.7071;\n"
+    "        float occ = 0.0;\n"
+    "        occ += ssaoTap(vUV + vec2( uvH.x, 0.0), pV, nV, R);\n"
+    "        occ += ssaoTap(vUV + vec2(-uvH.x, 0.0), pV, nV, R);\n"
+    "        occ += ssaoTap(vUV + vec2(0.0,  uvH.y), pV, nV, R);\n"
+    "        occ += ssaoTap(vUV + vec2(0.0, -uvH.y), pV, nV, R);\n"
+    "        occ += ssaoTap(vUV + vec2( uvD.x,  uvD.y), pV, nV, R);\n"
+    "        occ += ssaoTap(vUV + vec2(-uvD.x,  uvD.y), pV, nV, R);\n"
+    "        occ += ssaoTap(vUV + vec2( uvD.x, -uvD.y), pV, nV, R);\n"
+    "        occ += ssaoTap(vUV + vec2(-uvD.x, -uvD.y), pV, nV, R);\n"
+    "        float aoFade = (1.0 - smoothstep(55.0, 105.0, dist)) * distFade;\n"
+    "        float ao = clamp(1.0 - (occ * 0.30) * uSsao.y * aoFade, 0.25, 1.0);\n"
+    "        mul *= mix(1.0, ao, 1.0 - s * 0.45);\n"
+    "    }\n"
     "    gl_FragColor = vec4(clamp(mul, 0.08, 1.0), 1.0);\n"
     "}\n";
 
@@ -1548,6 +1583,7 @@ static GLint  g_loc_c_shtex = -1;
 static GLint  g_loc_c_shpar = -1;
 static GLint  g_loc_c_shopts = -1;
 static GLint  g_loc_c_shex = -1;
+static GLint  g_loc_c_ssao = -1;
 
 static GLuint g_quad_vbo = 0;
 static struct DepthRT g_rt_scene;
@@ -1738,6 +1774,7 @@ static int ensure_internal_base(void) {
             g_loc_c_shpar   = glGetUniformLocation(g_prog_comp, "uShParams");
             g_loc_c_shopts  = glGetUniformLocation(g_prog_comp, "uShOpts");
             g_loc_c_shex    = glGetUniformLocation(g_prog_comp, "uShExtras");
+            g_loc_c_ssao    = glGetUniformLocation(g_prog_comp, "uSsao");
         }
     }
     return g_prog_comp != 0;
@@ -2178,6 +2215,11 @@ static void run_deferred_shadow_composite(const char *trigger_name) {
                 sh_is_rgb ? 1.0f : 0.0f);
     float fade_d = g_fog_on ? gf_min(g_sh_fade_dist, g_fog_end) : g_sh_fade_dist;
     glUniform4f(g_loc_c_shex, g_sh_tint, g_sh_lift, fade_d, (float)g_shadow_mode);
+    {
+        float ao_s = g_ssao_str < 0.0f ? 0.0f : (g_ssao_str > 2.0f ? 2.0f : g_ssao_str);
+        float ao_r = g_ssao_rad < 0.08f ? 0.08f : (g_ssao_rad > 3.0f ? 3.0f : g_ssao_rad);
+        glUniform3f(g_loc_c_ssao, g_ssao_on ? 1.0f : 0.0f, ao_s, ao_r);
+    }
 
     for (int i = 1; i < MAX_SAVED_AT; i++) glDisableVertexAttribArray((GLuint)i);
     glBindBuffer(GL_ARRAY_BUFFER, g_quad_vbo);
