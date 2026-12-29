@@ -1243,10 +1243,8 @@ static const char *resolve_sun_view(const struct FrustumP *p, float out_v[3], fl
         }
     }
 
-    if (g_sh_auto_flip_neg && out_raw[2] < -0.10f) {
-        out_v[0] = -out_v[0]; out_v[1] = -out_v[1]; out_v[2] = -out_v[2];
-    }
-    if (g_sh_sun_flip) {
+    int do_flip = (g_sh_sun_flip != 0) ^ (g_sh_auto_flip_neg && out_raw[2] < -0.10f);
+    if (do_flip) {
         out_v[0] = -out_v[0]; out_v[1] = -out_v[1]; out_v[2] = -out_v[2];
     }
     return src;
@@ -1465,7 +1463,7 @@ static const char *FS_COMP =
     "    float edgeKeep = smoothstep(0.35, 1.2, maxJump / max(dist * 0.02, 0.08));\n"
     "    float faceFade = max(smoothstep(-0.08, 0.22, ndotl), edgeKeep);\n"
     "    float slope = clamp(1.0 - max(ndotl, 0.0), 0.0, 1.0);\n"
-    "    float dK = smoothstep(4.0, 28.0, dist);\n"
+    "    float dK = max(smoothstep(4.0, 28.0, dist), 0.65);\n"
     "    float biasBase = uShParams.y * (0.65 + slope * uShParams.z);\n"
     "    float biasN = biasBase * mix(0.20, 1.0, dK);\n"
     "    float biasF = biasBase * 1.45;\n"
@@ -2051,7 +2049,7 @@ static void draw_depth_list(const struct DepthRT *rt, const struct DepthProgs *d
 /* ---------- Main Same-Frame 3-Pass Deferred Shadow Composite ---------- */
 
 static void build_light_vp(const float sun_v[3], float range, float depth, float focus_fwd, float out[16]) {
-    float focus[3] = { 0.0f, 0.0f, -focus_fwd };
+    float focus[3] = { 0.0f, 0.0f, -(focus_fwd < 6.0f ? 6.0f : focus_fwd) };
     float half_d = depth * 0.5f;
     float eye[3] = {
         focus[0] + sun_v[0] * half_d,
@@ -2071,10 +2069,13 @@ static void run_deferred_shadow_composite(const char *trigger_name) {
     if (!g_cfg_enabled || g_shadow_mode <= 0 || g_in_pass || g_frame_composited) return;
     if (g_rec_cnt < 3 || g_world_draws < 3) return;
 
-    GLint vp_x = g_scene_vp_valid ? g_scene_vp[0] : g_vp_x;
-    GLint vp_y = g_scene_vp_valid ? g_scene_vp[1] : g_vp_y;
-    GLint vp_w = g_scene_vp_valid ? g_scene_vp[2] : g_vp_w;
-    GLint vp_h = g_scene_vp_valid ? g_scene_vp[3] : g_vp_h;
+    GLint vp_x = (g_scene_vp_valid && g_scene_vp[2] >= 400) ? g_scene_vp[0] : g_vp_x;
+    GLint vp_y = (g_scene_vp_valid && g_scene_vp[2] >= 400) ? g_scene_vp[1] : g_vp_y;
+    GLint vp_w = (g_scene_vp_valid && g_scene_vp[2] >= 400) ? g_scene_vp[2] : g_vp_w;
+    GLint vp_h = (g_scene_vp_valid && g_scene_vp[3] >= 240) ? g_scene_vp[3] : g_vp_h;
+    if (g_max_vp_w >= 400 && g_max_vp_h >= 240 && vp_w < g_max_vp_w) {
+        vp_x = 0; vp_y = 0; vp_w = g_max_vp_w; vp_h = g_max_vp_h;
+    }
     if (vp_w < 400 || vp_h < 240) return;
     if (g_max_vp_w >= 400 && vp_w * 4 < g_max_vp_w * 3) return;
 
@@ -2137,6 +2138,7 @@ static void run_deferred_shadow_composite(const char *trigger_name) {
         else glViewport(vp_x, vp_y, vp_w, vp_h);
     }
     glDisable(GL_SCISSOR_TEST);
+    glScissor(0, 0, g_max_vp_w > 0 ? g_max_vp_w : vp_w, g_max_vp_h > 0 ? g_max_vp_h : vp_h);
     glDisable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
     glDisable(GL_CULL_FACE);
