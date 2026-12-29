@@ -401,11 +401,41 @@ static char *trim_ws(char *s) {
     return s;
 }
 
+static int   g_ui_ov_mask = 0; /* 1=res_scale, 2=shadow_size, 4=far_clip */
+static int   g_sh_base_saved = 0, g_sh_base_mode = 1, g_sh_base_size = 1024, g_sh_base_far = 512;
+static int   g_fc_base_saved = 0, g_fc_base_fog_on = 0;
+static float g_fc_base_val = 0.0f, g_fc_base_fog_start = 90.0f, g_fc_base_fog_end = 320.0f;
+
+static void ui_save_sh_base(void) {
+    if (g_sh_base_saved) return;
+    g_sh_base_mode = g_shadow_mode > 0 ? g_shadow_mode : (g_base_sh_mode > 0 ? g_base_sh_mode : 1);
+    g_sh_base_size = g_sh_size;
+    g_sh_base_far  = g_sh_far_size;
+    g_sh_base_saved = 1;
+}
+
+static void ui_save_fc_base(void) {
+    if (g_fc_base_saved) return;
+    g_fc_base_val       = g_far_clip;
+    g_fc_base_fog_on    = g_fog_on;
+    g_fc_base_fog_start = g_fog_start;
+    g_fc_base_fog_end   = g_fog_end;
+    g_fc_base_saved = 1;
+}
+
 static void save_ui_cfg(void) {
+    if (g_ui_ov_mask == 0) {
+        remove(UI_CFG_PATH);
+        return;
+    }
     FILE *f = fopen(UI_CFG_PATH, "w");
     if (!f) return;
-    fprintf(f, "res_scale=%d\nshadow_size=%d\nfar_clip=%.0f\n",
-            g_res_scale, (g_shadow_mode > 0) ? g_sh_size : 0, g_far_clip);
+    if (g_ui_ov_mask & 1)
+        fprintf(f, "res_scale=%d\n", g_res_scale);
+    if (g_ui_ov_mask & 2)
+        fprintf(f, "shadow_size=%d\n", (g_shadow_mode > 0) ? g_sh_size : 0);
+    if (g_ui_ov_mask & 4)
+        fprintf(f, "far_clip=%.0f\n", g_far_clip);
     fclose(f);
 }
 
@@ -413,7 +443,6 @@ static void load_ui_cfg(void) {
     FILE *f = fopen(UI_CFG_PATH, "r");
     if (!f) return;
     char ln[128];
-    int got = 0;
     while (fgets(ln, sizeof(ln), f)) {
         char *eq = strchr(ln, '=');
         if (!eq) continue;
@@ -421,20 +450,29 @@ static void load_ui_cfg(void) {
         char *k = ln, *v = eq + 1;
         while (*k == ' ' || *k == '\t') k++;
         if (strcmp(k, "res_scale") == 0) {
-            g_res_scale = atoi(v); got = 1;
+            int r = atoi(v);
+            g_res_scale = r < 40 ? 40 : (r > 100 ? 100 : r);
+            g_ui_ov_mask |= 1;
         } else if (strcmp(k, "shadow_size") == 0) {
+            ui_save_sh_base();
             int sz = atoi(v);
             if (sz <= 0) g_shadow_mode = 0;
             else {
-                g_shadow_mode = g_base_sh_mode > 0 ? g_base_sh_mode : 1;
-                g_sh_size = sz > 1024 ? 1024 : (sz < 256 ? 256 : sz);
-                g_sh_far_size = g_sh_size > 512 ? 512 : 256;
+                g_shadow_mode = g_sh_base_mode > 0 ? g_sh_base_mode : 1;
+                g_sh_size = sz > 2048 ? 2048 : (sz < 256 ? 256 : sz);
+                g_sh_far_size = (g_sh_size >= 1024 && g_sh_base_far > 512)
+                                ? g_sh_base_far
+                                : (g_sh_size > 512 ? 512 : 256);
             }
-            got = 1;
+            g_ui_ov_mask |= 2;
         } else if (strcmp(k, "far_clip") == 0) {
+            ui_save_fc_base();
             float fc = strtof(v, NULL);
             if (fc <= 0.0f) {
-                g_far_clip = 0.0f;
+                g_far_clip  = g_fc_base_val;
+                g_fog_on    = g_fc_base_fog_on;
+                g_fog_start = g_fc_base_fog_start;
+                g_fog_end   = g_fc_base_fog_end;
             } else {
                 if (fc < 150.0f) fc = 150.0f;
                 if (fc > 20000.0f) fc = 20000.0f;
@@ -442,52 +480,73 @@ static void load_ui_cfg(void) {
                 g_fog_on = 1;
                 g_fog_end = fc * 0.96f;
                 g_fog_start = fc * 0.42f;
+                g_ui_ov_mask |= 4;
             }
-            got = 1;
         }
     }
     fclose(f);
-    if (got) g_ui_override = 1;
+    if (g_ui_ov_mask) g_ui_override = 1;
 }
 
 static void apply_pending_ui(void) {
     if (!__atomic_exchange_n(&g_ui_dirty, 0, __ATOMIC_ACQ_REL)) return;
     int m = __atomic_exchange_n(&g_pend_mask, 0, __ATOMIC_ACQ_REL);
     if (m & 8) {
+        g_ui_ov_mask = 0;
         g_ui_override = 0;
         remove(UI_CFG_PATH);
         g_res_scale = 100;
-        g_shadow_mode = g_base_sh_mode;
-        g_fog_on = g_base_fog_on;
-        g_fog_start = g_base_fog_start;
-        g_fog_end = g_base_fog_end;
-        g_far_clip = 0.0f;
+        if (g_sh_base_saved) {
+            g_shadow_mode = g_sh_base_mode;
+            g_sh_size     = g_sh_base_size;
+            g_sh_far_size = g_sh_base_far;
+        } else {
+            g_shadow_mode = g_base_sh_mode;
+        }
+        if (g_fc_base_saved) {
+            g_far_clip  = g_fc_base_val;
+            g_fog_on    = g_fc_base_fog_on;
+            g_fog_start = g_fc_base_fog_start;
+            g_fog_end   = g_fc_base_fog_end;
+        } else {
+            g_fog_on    = g_base_fog_on;
+            g_fog_start = g_base_fog_start;
+            g_fog_end   = g_base_fog_end;
+            g_far_clip  = 0.0f;
+        }
     }
     if (m & 1) {
         int r = __atomic_load_n(&g_pend_res, __ATOMIC_RELAXED);
         g_res_scale = r < 40 ? 40 : (r > 100 ? 100 : r);
+        g_ui_ov_mask |= 1;
         g_ui_override = 1;
     }
     if (m & 2) {
+        ui_save_sh_base();
         int sz = __atomic_load_n(&g_pend_sh, __ATOMIC_RELAXED);
         if (sz <= 0) {
             g_shadow_mode = 0;
         } else {
             if (sz < 256) sz = 256;
-            if (sz > 1024) sz = 1024;
-            g_shadow_mode = g_base_sh_mode > 0 ? g_base_sh_mode : 1;
+            if (sz > 2048) sz = 2048;
+            g_shadow_mode = g_sh_base_mode > 0 ? g_sh_base_mode : 1;
             g_sh_size = sz;
-            g_sh_far_size = sz > 512 ? 512 : 256;
+            g_sh_far_size = (sz >= 1024 && g_sh_base_far > 512)
+                            ? g_sh_base_far
+                            : (sz > 512 ? 512 : 256);
         }
+        g_ui_ov_mask |= 2;
         g_ui_override = 1;
     }
     if (m & 4) {
+        ui_save_fc_base();
         float fc = u322f(__atomic_load_n(&g_pend_far, __ATOMIC_RELAXED));
         if (fc <= 0.0f) {
-            g_far_clip = 0.0f;
-            g_fog_on = g_base_fog_on;
-            g_fog_start = g_base_fog_start;
-            g_fog_end = g_base_fog_end;
+            g_far_clip  = g_fc_base_val;
+            g_fog_on    = g_fc_base_fog_on;
+            g_fog_start = g_fc_base_fog_start;
+            g_fog_end   = g_fc_base_fog_end;
+            g_ui_ov_mask &= ~4;
         } else {
             if (fc < 150.0f) fc = 150.0f;
             if (fc > 20000.0f) fc = 20000.0f;
@@ -495,8 +554,9 @@ static void apply_pending_ui(void) {
             g_fog_on = 1;
             g_fog_end = fc * 0.96f;
             g_fog_start = fc * 0.42f;
+            g_ui_ov_mask |= 4;
         }
-        g_ui_override = 1;
+        g_ui_override = (g_ui_ov_mask != 0);
     }
     __atomic_store_n(&g_mir_res, g_res_scale, __ATOMIC_RELEASE);
     __atomic_store_n(&g_mir_sh, g_shadow_mode > 0 ? g_sh_size : 0, __ATOMIC_RELEASE);
