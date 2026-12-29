@@ -358,6 +358,11 @@ static int    g_3d_draws_est = 0, g_last_3d_draws = 0, g_last_world_draws = 0, g
 static int    g_fb_log_cnt = 0;
 static GLuint g_fb_log_seen[16];
 static int   g_aniso = 8;
+static int   g_highp_uv = 1;
+static int   g_vsync = -1;
+static int   g_vsync_applied = -99;
+static EGLDisplay g_vsync_dpy = EGL_NO_DISPLAY;
+static EGLSurface g_vsync_surf = EGL_NO_SURFACE;
 
 static time_t   g_cfg_mtime = 0;
 static uint32_t g_cfg_chk_frame = 0;
@@ -678,6 +683,8 @@ static void load_cfg(void) {
         else if (strcmp(k, "far_clip") == 0) g_far_clip = strtof(v, NULL);
         else if (strcmp(k, "res_scale") == 0) g_res_scale = atoi(v);
         else if (strcmp(k, "aniso") == 0) g_aniso = atoi(v);
+        else if (strcmp(k, "highp_uv") == 0) g_highp_uv = atoi(v) != 0;
+        else if (strcmp(k, "vsync") == 0) g_vsync = atoi(v);
     }
     fclose(fp);
 
@@ -2623,14 +2630,108 @@ static int is_internal_tex(GLuint tex) {
 
 /* ---------- Hooks ---------- */
 
+#define HP_SLOTS 64
+struct HpOrig { GLuint shader; char *src; };
+static struct HpOrig g_hp_orig[HP_SLOTS];
+static int g_hp_patched_cnt = 0;
+static int g_fs_highp_ok = -1;
+
+static int check_fs_highp(void) {
+    if (g_fs_highp_ok < 0) {
+        GLint range[2] = { 0, 0 }, prec = 0;
+        glGetShaderPrecisionFormat(GL_FRAGMENT_SHADER, GL_HIGH_FLOAT, range, &prec);
+        g_fs_highp_ok = (prec > 0) ? 1 : 0;
+    }
+    return g_fs_highp_ok;
+}
+
+static void hp_clear(GLuint sh) {
+    for (int i = 0; i < HP_SLOTS; i++) {
+        if (g_hp_orig[i].shader == sh) {
+            free(g_hp_orig[i].src);
+            g_hp_orig[i].src = NULL;
+            g_hp_orig[i].shader = 0;
+            return;
+        }
+    }
+}
+
+static int hp_save(GLuint sh, const char *orig, size_t len) {
+    hp_clear(sh);
+    for (int i = 0; i < HP_SLOTS; i++) {
+        if (g_hp_orig[i].shader == 0) {
+            char *copy = (char *)malloc(len + 1);
+            if (!copy) return 0;
+            memcpy(copy, orig, len);
+            copy[len] = '\0';
+            g_hp_orig[i].shader = sh;
+            g_hp_orig[i].src = copy;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static char *hp_take(GLuint sh) {
+    for (int i = 0; i < HP_SLOTS; i++) {
+        if (g_hp_orig[i].shader == sh) {
+            char *ptr = g_hp_orig[i].src;
+            g_hp_orig[i].src = NULL;
+            g_hp_orig[i].shader = 0;
+            return ptr;
+        }
+    }
+    return NULL;
+}
+
+static char *hp_replace_all(const char *src, const char *old_s, const char *new_s, int *chg) {
+    size_t old_l = strlen(old_s), new_l = strlen(new_s), hits = 0;
+    const char *p = src;
+    while ((p = strstr(p, old_s)) != NULL) { hits++; p += old_l; }
+    if (!hits) return NULL;
+    size_t out_sz = strlen(src) + 1;
+    if (new_l > old_l) out_sz += hits * (new_l - old_l);
+    char *out = (char *)malloc(out_sz);
+    if (!out) return NULL;
+    const char *cur = src;
+    char *dst = out;
+    while ((p = strstr(cur, old_s)) != NULL) {
+        size_t chunk = (size_t)(p - cur);
+        memcpy(dst, cur, chunk); dst += chunk;
+        memcpy(dst, new_s, new_l); dst += new_l;
+        cur = p + old_l;
+    }
+    memcpy(dst, cur, strlen(cur) + 1);
+    *chg += (int)hits;
+    return out;
+}
+
+static char *hp_upgrade_uv(const char *src, int *chg) {
+    static const char *const pairs[][2] = {
+        { "varying mediump vec2 fp_texture", "varying highp vec2 fp_texture" },
+        { "attribute mediump vec2 texture",  "attribute highp vec2 texture" },
+        { "attribute mediump vec3 texture",  "attribute highp vec3 texture" },
+    };
+    *chg = 0;
+    char *cur = NULL;
+    for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++) {
+        char *nxt = hp_replace_all(cur ? cur : src, pairs[i][0], pairs[i][1], chg);
+        if (nxt) { free(cur); cur = nxt; }
+    }
+    return cur;
+}
+
 static void hook_ShaderSource(GLuint shader, GLsizei count,
                               const GLchar *const *string, const GLint *length) {
+    char *patched = NULL;
+    if (!g_in_pass) hp_clear(shader);
     if (!g_in_pass && count > 0 && string) {
         size_t total = 0;
+        int truncated = 0;
         for (GLsizei i = 0; i < count; i++) {
             if (!string[i]) continue;
             size_t part = (length && length[i] >= 0) ? (size_t)length[i] : strlen(string[i]);
-            if (total + part > MAX_SH_BYTES) { total = MAX_SH_BYTES; break; }
+            if (total + part > MAX_SH_BYTES) { total = MAX_SH_BYTES; truncated = 1; break; }
             total += part;
         }
         if (total > 0) {
@@ -2661,15 +2762,53 @@ static void hook_ShaderSource(GLuint shader, GLsizei count,
                     sr->light_neg = detect_negated_light_expr(buf);
                     dump_shader_ro(shader, sr->name, buf, off);
                 }
+                if (g_cfg_enabled && g_highp_uv && !truncated && strlen(buf) == off &&
+                    (!sr || !sr->is_ui) && check_fs_highp()) {
+                    int chg = 0;
+                    char *cand = hp_upgrade_uv(buf, &chg);
+                    if (cand && chg > 0 && hp_save(shader, buf, off)) {
+                        patched = cand;
+                        if (++g_hp_patched_cnt <= 8) {
+                            char msg[160];
+                            snprintf(msg, sizeof(msg), "highp-uv sh=%u name=%s chg=%d",
+                                     shader, sr ? sr->name : "?", chg);
+                            glog(msg);
+                        }
+                    } else {
+                        free(cand);
+                    }
+                }
                 free(buf);
             }
         }
+    }
+    if (patched) {
+        const GLchar *const src[1] = { patched };
+        C_ORIG(ShaderSource, shader, 1, src, NULL);
+        free(patched);
+        return;
     }
     C_ORIG(ShaderSource, shader, count, string, length);
 }
 
 static void hook_CompileShader(GLuint shader) {
     C_ORIG(CompileShader, shader);
+    if (!g_in_pass) {
+        char *orig = hp_take(shader);
+        if (orig) {
+            GLint ok = 0;
+            glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+            if (!ok) {
+                const GLchar *const src[1] = { orig };
+                C_ORIG(ShaderSource, shader, 1, src, NULL);
+                C_ORIG(CompileShader, shader);
+                char msg[96];
+                snprintf(msg, sizeof(msg), "highp-uv fallback sh=%u", shader);
+                glog(msg);
+            }
+            free(orig);
+        }
+    }
 }
 
 static void hook_AttachShader(GLuint program, GLuint shader) {
@@ -3054,6 +3193,17 @@ static EGLBoolean hook_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
         run_deferred_shadow_composite("swap");
     }
     if (!g_in_pass && g_rt_3d_active) resolve_3d_fbo("swap");
+    if (!g_in_pass && g_cfg_enabled && g_vsync >= 0 &&
+        (g_vsync_applied != g_vsync || g_vsync_dpy != dpy || g_vsync_surf != surface)) {
+        EGLint iv = g_vsync > 2 ? 2 : g_vsync;
+        EGLBoolean ok = eglSwapInterval(dpy, iv);
+        g_vsync_applied = g_vsync;
+        g_vsync_dpy = dpy;
+        g_vsync_surf = surface;
+        char msg[96];
+        snprintf(msg, sizeof(msg), "vsync set=%d ok=%d", iv, (int)ok);
+        glog(msg);
+    }
     begin_new_frame_state();
     if (g_orig_eglSwapBuffers) return g_orig_eglSwapBuffers(dpy, surface);
     return eglSwapBuffers(dpy, surface);
