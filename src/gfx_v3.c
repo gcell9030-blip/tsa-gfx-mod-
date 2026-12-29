@@ -321,6 +321,12 @@ static float g_sun_cfg[3] = { 0.45f, 0.78f, 0.42f };
 
 static int   g_fog_on = 0;
 static float g_fog_end = 260.0f;
+static float g_fog_start = 90.0f;
+static float g_fog_density = 0.65f;
+static float g_fog_curve = 1.5f;
+static float g_fog_r = 0.72f;
+static float g_fog_g = 0.78f;
+static float g_fog_b = 0.86f;
 static float g_far_clip = 0.0f;
 static int   g_aniso = 8;
 
@@ -425,6 +431,12 @@ static void load_cfg(void) {
         else if (strcmp(k, "sun_z") == 0) g_sun_cfg[2] = strtof(v, NULL);
         else if (strcmp(k, "fog_on") == 0) g_fog_on = atoi(v) != 0;
         else if (strcmp(k, "fog_end") == 0) g_fog_end = strtof(v, NULL);
+        else if (strcmp(k, "fog_start") == 0) g_fog_start = strtof(v, NULL);
+        else if (strcmp(k, "fog_density") == 0) g_fog_density = strtof(v, NULL);
+        else if (strcmp(k, "fog_curve") == 0) g_fog_curve = strtof(v, NULL);
+        else if (strcmp(k, "fog_r") == 0) g_fog_r = strtof(v, NULL);
+        else if (strcmp(k, "fog_g") == 0) g_fog_g = strtof(v, NULL);
+        else if (strcmp(k, "fog_b") == 0) g_fog_b = strtof(v, NULL);
         else if (strcmp(k, "far_clip") == 0) g_far_clip = strtof(v, NULL);
         else if (strcmp(k, "aniso") == 0) g_aniso = atoi(v);
     }
@@ -446,6 +458,13 @@ static void load_cfg(void) {
     g_sh_normal_off = gf_clamp(g_sh_normal_off, 0.0f, 0.8f);
     g_sh_alpha_cut = gf_clamp(g_sh_alpha_cut, 0.05f, 0.95f);
     g_sh_fade_dist = gf_clamp(g_sh_fade_dist, 20.0f, 1000.0f);
+    g_fog_start = gf_clamp(g_fog_start, 0.0f, 10000.0f);
+    g_fog_end = gf_clamp(g_fog_end, g_fog_start + 1.0f, 20000.0f);
+    g_fog_density = gf_clamp(g_fog_density, 0.0f, 1.0f);
+    g_fog_curve = gf_clamp(g_fog_curve, 0.0f, 8.0f);
+    g_fog_r = gf_clamp(g_fog_r, 0.0f, 1.0f);
+    g_fog_g = gf_clamp(g_fog_g, 0.0f, 1.0f);
+    g_fog_b = gf_clamp(g_fog_b, 0.0f, 1.0f);
     if (g_far_clip > 0.0f) g_far_clip = gf_clamp(g_far_clip, 150.0f, 20000.0f);
     if (g_sh_pcf != 1 && g_sh_pcf != 5 && g_sh_pcf != 9) g_sh_pcf = 5;
     if (g_sh_cull < 0 || g_sh_cull > 2) g_sh_cull = 1;
@@ -1074,6 +1093,36 @@ static const char *VS_COMP =
     "    gl_Position = vec4(aPos, 0.0, 1.0);\n"
     "}\n";
 
+static const char *FS_FOG =
+    "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+    "precision highp float;\n"
+    "#else\n"
+    "precision mediump float;\n"
+    "#endif\n"
+    "uniform sampler2D uSceneDepth;\n"
+    "uniform vec2  uProjZ;\n"
+    "uniform vec4  uFogRange;\n"
+    "uniform vec4  uFogColor;\n"
+    "varying vec2  vUV;\n"
+    "\n"
+    "float unpack24(vec4 c) {\n"
+    "    return dot(c.rgb, vec3(1.0, 1.0/255.0, 1.0/65025.0));\n"
+    "}\n"
+    "void main() {\n"
+    "    vec4 s = texture2D(uSceneDepth, vUV);\n"
+    "    float d = (uFogColor.a > 0.5) ? unpack24(s) : s.r;\n"
+    "    if (d >= 0.99999) { gl_FragColor = vec4(0.0); return; }\n"
+    "    float z_ndc = d * 2.0 - 1.0;\n"
+    "    float z_view = -uProjZ.y / min(z_ndc + uProjZ.x, -1e-5);\n"
+    "    float z_dist = max(-z_view, 0.01);\n"
+    "    float fD = clamp((z_dist - uFogRange.x) * uFogRange.y, 0.0, 1.0);\n"
+    "    if (fD <= 0.0) { gl_FragColor = vec4(0.0); return; }\n"
+    "    float k = uFogRange.w;\n"
+    "    float fT = (k > 0.05) ? ((1.0 - exp(-fD * k)) / max(1.0 - exp(-k), 1e-4)) : (fD * fD * (3.0 - 2.0 * fD));\n"
+    "    float fA = clamp(fT * uFogRange.z, 0.0, 1.0);\n"
+    "    gl_FragColor = vec4(uFogColor.rgb, fA);\n"
+    "}\n";
+
 static const char *FS_COMP =
     "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
     "precision highp float;\n"
@@ -1240,6 +1289,11 @@ static GLint  g_loc_c_to_near = -1;
 static GLint  g_loc_c_to_far = -1;
 static GLint  g_loc_c_proj = -1;
 static GLint  g_loc_c_projz = -1;
+static GLuint g_prog_fog = 0;
+static GLint  g_loc_f_scene_d = -1;
+static GLint  g_loc_f_projz = -1;
+static GLint  g_loc_f_range = -1;
+static GLint  g_loc_f_color = -1;
 static GLint  g_loc_c_sun = -1;
 static GLint  g_loc_c_sctex = -1;
 static GLint  g_loc_c_shtex = -1;
@@ -1412,6 +1466,14 @@ static int ensure_internal_base(void) {
         glGenBuffers(1, &g_quad_vbo);
         glBindBuffer(GL_ARRAY_BUFFER, g_quad_vbo);
         glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
+
+        g_prog_fog = link_internal_prog(VS_COMP, FS_FOG, "aPos", NULL, "fog");
+        if (g_prog_fog) {
+            g_loc_f_scene_d = glGetUniformLocation(g_prog_fog, "uSceneDepth");
+            g_loc_f_projz   = glGetUniformLocation(g_prog_fog, "uProjZ");
+            g_loc_f_range   = glGetUniformLocation(g_prog_fog, "uFogRange");
+            g_loc_f_color   = glGetUniformLocation(g_prog_fog, "uFogColor");
+        }
 
         g_prog_comp = link_internal_prog(VS_COMP, FS_COMP, "aPos", NULL, "comp");
         if (g_prog_comp) {
@@ -1790,6 +1852,18 @@ static void run_deferred_shadow_composite(const char *trigger_name) {
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, (const void *)0);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+    if (g_fog_on && g_prog_fog && g_fog_density > 0.005f) {
+        float f_span = g_fog_end - g_fog_start;
+        if (f_span < 1.0f) f_span = 1.0f;
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glUseProgram(g_prog_fog);
+        glUniform1i(g_loc_f_scene_d, 0);
+        glUniform2f(g_loc_f_projz, frustum.p22, frustum.p23);
+        glUniform4f(g_loc_f_range, g_fog_start, 1.0f / f_span, g_fog_density, g_fog_curve);
+        glUniform4f(g_loc_f_color, g_fog_r, g_fog_g, g_fog_b, sc_is_rgb ? 1.0f : 0.0f);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
 
     g_frame_composited = 1;
     if (strcmp(trigger_name, "ui") == 0) g_ui_triggers++;
