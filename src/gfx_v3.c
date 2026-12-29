@@ -451,9 +451,8 @@ static void load_ui_cfg(void) {
 }
 
 static void apply_pending_ui(void) {
-    if (!__atomic_load_n(&g_ui_dirty, __ATOMIC_ACQUIRE)) return;
+    if (!__atomic_exchange_n(&g_ui_dirty, 0, __ATOMIC_ACQ_REL)) return;
     int m = __atomic_exchange_n(&g_pend_mask, 0, __ATOMIC_ACQ_REL);
-    __atomic_store_n(&g_ui_dirty, 0, __ATOMIC_RELEASE);
     if (m & 8) {
         g_ui_override = 0;
         remove(UI_CFG_PATH);
@@ -2897,6 +2896,7 @@ static void hook_FrontFace(GLenum mode) {
 
 static void hook_Clear(GLbitfield mask) {
     static GLbitfield s_last_cm = 0xffffffffu; static int s_cm_log = 0;
+    if (!g_in_pass) apply_pending_ui();
     if (!g_in_pass && s_cm_log < 6 && mask != s_last_cm) { char cm[96]; s_last_cm = mask; s_cm_log++; snprintf(cm, sizeof(cm), "clr mask=0x%x vp=%dx%d fc=%d w=%d", (unsigned)mask, (int)g_vp_w, (int)g_vp_h, g_frame_composited, g_world_draws); glog(cm); }
     if (!g_in_pass && (((mask & (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)) == (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)) || ((mask & GL_DEPTH_BUFFER_BIT) && g_frame_composited))) {
         if (g_vp_w >= 400 && g_vp_h >= 240 && (g_max_vp_w < 400 || g_vp_w * 4 >= g_max_vp_w * 3)) {
