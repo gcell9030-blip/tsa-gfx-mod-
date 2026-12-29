@@ -117,6 +117,8 @@ typedef void (*pfn_DepthMask)(GLboolean);
 typedef void (*pfn_CullFace)(GLenum);
 typedef void (*pfn_FrontFace)(GLenum);
 typedef void (*pfn_Clear)(GLbitfield);
+typedef void (*pfn_BindFramebuffer)(GLenum, GLuint);
+typedef void (*pfn_Scissor)(GLint, GLint, GLsizei, GLsizei);
 typedef void (*pfn_DrawElements)(GLenum, GLsizei, GLenum, const void *);
 typedef void (*pfn_DrawArrays)(GLenum, GLint, GLsizei);
 typedef EGLBoolean (*pfn_eglChooseConfig)(EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *);
@@ -153,6 +155,8 @@ static pfn_DepthMask                g_orig_DepthMask = NULL;
 static pfn_CullFace                 g_orig_CullFace = NULL;
 static pfn_FrontFace                g_orig_FrontFace = NULL;
 static pfn_Clear                    g_orig_Clear = NULL;
+static pfn_BindFramebuffer          g_orig_BindFramebuffer = NULL;
+static pfn_Scissor                  g_orig_Scissor = NULL;
 static pfn_DrawElements             g_orig_DrawElements = NULL;
 static pfn_DrawArrays               g_orig_DrawArrays = NULL;
 static pfn_eglChooseConfig          g_orig_eglChooseConfig = NULL;
@@ -328,6 +332,26 @@ static float g_fog_r = 0.72f;
 static float g_fog_g = 0.78f;
 static float g_fog_b = 0.86f;
 static float g_far_clip = 0.0f;
+#define UI_CFG_PATH "/sdcard/Trainz/gfx_ui.cfg"
+static int   g_res_scale = 100;
+static int   g_base_saved = 0, g_base_sh_mode = 1, g_base_fog_on = 0;
+static float g_base_fog_start = 90.0f, g_base_fog_end = 260.0f;
+static int   g_ui_override = 0, g_ui_dirty = 0;
+static int   g_pend_mask = 0, g_pend_res = 100, g_pend_sh = 512;
+static float g_pend_far = 0.0f;
+static int   g_mir_res = 100, g_mir_sh = 512;
+static float g_mir_far = 0.0f;
+
+struct RT3D { GLuint fbo, tex, rbo; int w, h; };
+static struct RT3D g_rt_3d = {0, 0, 0, 0, 0};
+static GLuint g_prog_blit3d = 0;
+static GLint  g_loc_b3d_tex = -1;
+static int    g_rt_3d_active = 0;
+static int    g_rt_3d_full_w = 0, g_rt_3d_full_h = 0;
+static GLuint g_game_cur_fbo = 0;
+static int    g_3d_draws_est = 0, g_last_3d_draws = 0, g_last_world_draws = 0, g_empty_begins = 0;
+static int    g_fb_log_cnt = 0;
+static GLuint g_fb_log_seen[16];
 static int   g_aniso = 8;
 
 static time_t   g_cfg_mtime = 0;
@@ -375,7 +399,154 @@ static char *trim_ws(char *s) {
     return s;
 }
 
+static void save_ui_cfg(void) {
+    FILE *f = fopen(UI_CFG_PATH, "w");
+    if (!f) return;
+    fprintf(f, "res_scale=%d\nshadow_size=%d\nfar_clip=%.0f\n",
+            g_res_scale, (g_shadow_mode > 0) ? g_sh_size : 0, g_far_clip);
+    fclose(f);
+}
+
+static void load_ui_cfg(void) {
+    FILE *f = fopen(UI_CFG_PATH, "r");
+    if (!f) return;
+    char ln[128];
+    int got = 0;
+    while (fgets(ln, sizeof(ln), f)) {
+        char *eq = strchr(ln, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char *k = ln, *v = eq + 1;
+        while (*k == ' ' || *k == '\t') k++;
+        if (strcmp(k, "res_scale") == 0) {
+            g_res_scale = atoi(v); got = 1;
+        } else if (strcmp(k, "shadow_size") == 0) {
+            int sz = atoi(v);
+            if (sz <= 0) g_shadow_mode = 0;
+            else {
+                g_shadow_mode = g_base_sh_mode > 0 ? g_base_sh_mode : 1;
+                g_sh_size = sz > 1024 ? 1024 : (sz < 256 ? 256 : sz);
+                g_sh_far_size = g_sh_size > 512 ? 512 : 256;
+            }
+            got = 1;
+        } else if (strcmp(k, "far_clip") == 0) {
+            float fc = strtof(v, NULL);
+            if (fc <= 0.0f) {
+                g_far_clip = 0.0f;
+            } else {
+                if (fc < 150.0f) fc = 150.0f;
+                if (fc > 20000.0f) fc = 20000.0f;
+                g_far_clip = fc;
+                g_fog_on = 1;
+                g_fog_end = fc * 0.96f;
+                g_fog_start = fc * 0.42f;
+            }
+            got = 1;
+        }
+    }
+    fclose(f);
+    if (got) g_ui_override = 1;
+}
+
+static void apply_pending_ui(void) {
+    if (!__atomic_load_n(&g_ui_dirty, __ATOMIC_ACQUIRE)) return;
+    int m = __atomic_exchange_n(&g_pend_mask, 0, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&g_ui_dirty, 0, __ATOMIC_RELEASE);
+    if (m & 8) {
+        g_ui_override = 0;
+        remove(UI_CFG_PATH);
+        g_res_scale = 100;
+        g_shadow_mode = g_base_sh_mode;
+        g_fog_on = g_base_fog_on;
+        g_fog_start = g_base_fog_start;
+        g_fog_end = g_base_fog_end;
+        g_far_clip = 0.0f;
+    }
+    if (m & 1) {
+        int r = __atomic_load_n(&g_pend_res, __ATOMIC_RELAXED);
+        g_res_scale = r < 40 ? 40 : (r > 100 ? 100 : r);
+        g_ui_override = 1;
+    }
+    if (m & 2) {
+        int sz = __atomic_load_n(&g_pend_sh, __ATOMIC_RELAXED);
+        if (sz <= 0) {
+            g_shadow_mode = 0;
+        } else {
+            if (sz < 256) sz = 256;
+            if (sz > 1024) sz = 1024;
+            g_shadow_mode = g_base_sh_mode > 0 ? g_base_sh_mode : 1;
+            g_sh_size = sz;
+            g_sh_far_size = sz > 512 ? 512 : 256;
+        }
+        g_ui_override = 1;
+    }
+    if (m & 4) {
+        float fc = __atomic_load_n(&g_pend_far, __ATOMIC_RELAXED);
+        if (fc <= 0.0f) {
+            g_far_clip = 0.0f;
+            g_fog_on = g_base_fog_on;
+            g_fog_start = g_base_fog_start;
+            g_fog_end = g_base_fog_end;
+        } else {
+            if (fc < 150.0f) fc = 150.0f;
+            if (fc > 20000.0f) fc = 20000.0f;
+            g_far_clip = fc;
+            g_fog_on = 1;
+            g_fog_end = fc * 0.96f;
+            g_fog_start = fc * 0.42f;
+        }
+        g_ui_override = 1;
+    }
+    __atomic_store_n(&g_mir_res, g_res_scale, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_mir_sh, g_shadow_mode > 0 ? g_sh_size : 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_mir_far, g_far_clip, __ATOMIC_RELEASE);
+    if (m & 7) save_ui_cfg();
+    char um[128];
+    snprintf(um, sizeof(um), "v3-ui res=%d sh=%d(m=%d) far=%.0f fog=%d(%.0f-%.0f)",
+             g_res_scale, g_sh_size, g_shadow_mode, g_far_clip, g_fog_on, g_fog_start, g_fog_end);
+    glog(um);
+}
+
+__attribute__((visibility("default"))) void tsagfx_set_res_scale(int pct) {
+    if (pct < 40) pct = 40;
+    if (pct > 100) pct = 100;
+    __atomic_store_n(&g_pend_res, pct, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_mir_res, pct, __ATOMIC_RELEASE);
+    __atomic_fetch_or(&g_pend_mask, 1, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&g_ui_dirty, 1, __ATOMIC_RELEASE);
+}
+__attribute__((visibility("default"))) int tsagfx_get_res_scale(void) {
+    return __atomic_load_n(&g_mir_res, __ATOMIC_ACQUIRE);
+}
+__attribute__((visibility("default"))) void tsagfx_set_shadow_size(int sz) {
+    if (sz > 0) { if (sz < 256) sz = 256; if (sz > 1024) sz = 1024; }
+    else sz = 0;
+    __atomic_store_n(&g_pend_sh, sz, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_mir_sh, sz, __ATOMIC_RELEASE);
+    __atomic_fetch_or(&g_pend_mask, 2, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&g_ui_dirty, 1, __ATOMIC_RELEASE);
+}
+__attribute__((visibility("default"))) int tsagfx_get_shadow_size(void) {
+    return __atomic_load_n(&g_mir_sh, __ATOMIC_ACQUIRE);
+}
+__attribute__((visibility("default"))) void tsagfx_set_far_clip(float dist) {
+    if (dist > 0.0f) { if (dist < 150.0f) dist = 150.0f; if (dist > 20000.0f) dist = 20000.0f; }
+    else dist = 0.0f;
+    __atomic_store_n(&g_pend_far, dist, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_mir_far, dist, __ATOMIC_RELEASE);
+    __atomic_fetch_or(&g_pend_mask, 4, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&g_ui_dirty, 1, __ATOMIC_RELEASE);
+}
+__attribute__((visibility("default"))) float tsagfx_get_far_clip(void) {
+    return __atomic_load_n(&g_mir_far, __ATOMIC_ACQUIRE);
+}
+__attribute__((visibility("default"))) void tsagfx_reset_video(void) {
+    __atomic_fetch_or(&g_pend_mask, 8, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&g_ui_dirty, 1, __ATOMIC_RELEASE);
+}
+
 static void load_cfg(void) {
+    if (g_ui_override) return;
     struct stat st;
     if (stat(CFG_PATH, &st) != 0) return;
     if (g_cfg_mtime != 0 && st.st_mtime == g_cfg_mtime) return;
@@ -438,14 +609,15 @@ static void load_cfg(void) {
         else if (strcmp(k, "fog_g") == 0) g_fog_g = strtof(v, NULL);
         else if (strcmp(k, "fog_b") == 0) g_fog_b = strtof(v, NULL);
         else if (strcmp(k, "far_clip") == 0) g_far_clip = strtof(v, NULL);
+        else if (strcmp(k, "res_scale") == 0) g_res_scale = atoi(v);
         else if (strcmp(k, "aniso") == 0) g_aniso = atoi(v);
     }
     fclose(fp);
 
     if (g_sh_size < 256) g_sh_size = 256;
-    if (g_sh_size > 2048) g_sh_size = 2048;
+    if (g_sh_size > 1024) g_sh_size = 1024;
     if (g_sh_far_size < 256) g_sh_far_size = 256;
-    if (g_sh_far_size > 2048) g_sh_far_size = 2048;
+    if (g_sh_far_size > 1024) g_sh_far_size = 1024;
     g_sh_range = gf_clamp(g_sh_range, 10.0f, 300.0f);
     g_sh_depth = gf_clamp(g_sh_depth, 40.0f, 1200.0f);
     g_sh_far_range = gf_clamp(g_sh_far_range, g_sh_range + 10.0f, 600.0f);
@@ -468,6 +640,19 @@ static void load_cfg(void) {
     if (g_far_clip > 0.0f) g_far_clip = gf_clamp(g_far_clip, 150.0f, 20000.0f);
     if (g_sh_pcf != 1 && g_sh_pcf != 5 && g_sh_pcf != 9) g_sh_pcf = 5;
     if (g_sh_cull < 0 || g_sh_cull > 2) g_sh_cull = 1;
+    if (!g_base_saved) {
+        g_base_saved = 1;
+        g_base_sh_mode = g_shadow_mode > 0 ? g_shadow_mode : 1;
+        g_base_fog_on = g_fog_on;
+        g_base_fog_start = g_fog_start;
+        g_base_fog_end = g_fog_end;
+        load_ui_cfg();
+    }
+    if (g_res_scale < 40) g_res_scale = 40;
+    if (g_res_scale > 100) g_res_scale = 100;
+    __atomic_store_n(&g_mir_res, g_res_scale, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_mir_sh, g_shadow_mode > 0 ? g_sh_size : 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_mir_far, g_far_clip, __ATOMIC_RELEASE);
 }
 
 /* ---------- String helpers & read-only shader classification ---------- */
@@ -1504,6 +1689,81 @@ struct SavedAttr {
     void *ptr;
 };
 
+static int ensure_blit3d_prog(void) {
+    if (g_prog_blit3d) return 1;
+    static const char *vs_src =
+        "attribute vec2 aPos;\n"
+        "varying vec2 vUv;\n"
+        "void main(){ vUv=aPos*0.5+0.5; gl_Position=vec4(aPos,0.0,1.0); }\n";
+    static const char *fs_src =
+        "precision mediump float;\n"
+        "varying vec2 vUv;\n"
+        "uniform sampler2D uTex;\n"
+        "void main(){ gl_FragColor=texture2D(uTex,vUv); }\n";
+    GLuint vs = glCreateShader(GL_VERTEX_SHADER);
+    glShaderSource(vs, 1, &vs_src, NULL);
+    glCompileShader(vs);
+    GLint ok = 0; glGetShaderiv(vs, GL_COMPILE_STATUS, &ok);
+    if (!ok) { glDeleteShader(vs); return 0; }
+    GLuint fs = glCreateShader(GL_FRAGMENT_SHADER);
+    glShaderSource(fs, 1, &fs_src, NULL);
+    glCompileShader(fs);
+    ok = 0; glGetShaderiv(fs, GL_COMPILE_STATUS, &ok);
+    if (!ok) { glDeleteShader(vs); glDeleteShader(fs); return 0; }
+    GLuint pg = glCreateProgram();
+    glAttachShader(pg, vs); glAttachShader(pg, fs);
+    glBindAttribLocation(pg, 0, "aPos");
+    glLinkProgram(pg);
+    glDeleteShader(vs); glDeleteShader(fs);
+    ok = 0; glGetProgramiv(pg, GL_LINK_STATUS, &ok);
+    if (!ok) { glDeleteProgram(pg); return 0; }
+    g_prog_blit3d = pg;
+    g_loc_b3d_tex = glGetUniformLocation(pg, "uTex");
+    return 1;
+}
+
+static int ensure_3d_rt(int w, int h) {
+    if (g_rt_3d.fbo && g_rt_3d.w == w && g_rt_3d.h == h) return 1;
+    g_in_pass = 1;
+    GLint pfbo = 0, ptex = 0, prbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &pfbo);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &ptex);
+    glGetIntegerv(GL_RENDERBUFFER_BINDING, &prbo);
+    if (g_rt_3d.fbo) { glDeleteFramebuffers(1, &g_rt_3d.fbo); g_rt_3d.fbo = 0; }
+    if (g_rt_3d.tex) { glDeleteTextures(1, &g_rt_3d.tex); g_rt_3d.tex = 0; }
+    if (g_rt_3d.rbo) { glDeleteRenderbuffers(1, &g_rt_3d.rbo); g_rt_3d.rbo = 0; }
+    glGenTextures(1, &g_rt_3d.tex);
+    glBindTexture(GL_TEXTURE_2D, g_rt_3d.tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glGenRenderbuffers(1, &g_rt_3d.rbo);
+    glBindRenderbuffer(GL_RENDERBUFFER, g_rt_3d.rbo);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h);
+    glGenFramebuffers(1, &g_rt_3d.fbo);
+    C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, g_rt_3d.fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_rt_3d.tex, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g_rt_3d.rbo);
+    GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, (GLuint)pfbo);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)ptex);
+    glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)prbo);
+    g_in_pass = 0;
+    if (st != GL_FRAMEBUFFER_COMPLETE) {
+        char em[96]; snprintf(em, sizeof(em), "v3-r3d fbo_fail %dx%d st=0x%x", w, h, (unsigned)st); glog(em);
+        if (g_rt_3d.fbo) { glDeleteFramebuffers(1, &g_rt_3d.fbo); g_rt_3d.fbo = 0; }
+        if (g_rt_3d.tex) { glDeleteTextures(1, &g_rt_3d.tex); g_rt_3d.tex = 0; }
+        if (g_rt_3d.rbo) { glDeleteRenderbuffers(1, &g_rt_3d.rbo); g_rt_3d.rbo = 0; }
+        g_rt_3d.w = g_rt_3d.h = 0;
+        return 0;
+    }
+    g_rt_3d.w = w; g_rt_3d.h = h;
+    char om[96]; snprintf(om, sizeof(om), "v3-r3d alloc %dx%d pct=%d", w, h, g_res_scale); glog(om);
+    return 1;
+}
+
 struct SavedGL {
     GLint prog, fbo, vbo, ebo, act_tex;
     GLint tex2d[MAX_SAVED_TEX];
@@ -1769,8 +2029,8 @@ static void run_deferred_shadow_composite(const char *trigger_name) {
 
     if (!ensure_internal_base()) goto done;
 
-    int sc_w = vp_w / g_scene_depth_scale;
-    int sc_h = vp_h / g_scene_depth_scale;
+    int sc_w = (g_rt_3d_active && sv.fbo == (GLint)g_rt_3d.fbo) ? g_rt_3d.w : (vp_w / g_scene_depth_scale);
+    int sc_h = (g_rt_3d_active && sv.fbo == (GLint)g_rt_3d.fbo) ? g_rt_3d.h : (vp_h / g_scene_depth_scale);
     if (!ensure_depth_rt(&g_rt_scene, sc_w, sc_h, DFMT_NONE)) goto done;
     if (!ensure_depth_rt(&g_rt_sh_near, g_sh_size, g_sh_size, DFMT_NONE)) goto done;
     int use_far = g_sh_far_on;
@@ -1808,8 +2068,13 @@ static void run_deferred_shadow_composite(const char *trigger_name) {
 
     /* Pass 3: Full-screen multiplicative deferred composite onto game FBO */
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)sv.fbo);
-    if (g_sys_Viewport) g_sys_Viewport(vp_x, vp_y, vp_w, vp_h);
-    else glViewport(vp_x, vp_y, vp_w, vp_h);
+    if (g_rt_3d_active && sv.fbo == (GLint)g_rt_3d.fbo) {
+        if (g_sys_Viewport) g_sys_Viewport(0, 0, g_rt_3d.w, g_rt_3d.h);
+        else glViewport(0, 0, g_rt_3d.w, g_rt_3d.h);
+    } else {
+        if (g_sys_Viewport) g_sys_Viewport(vp_x, vp_y, vp_w, vp_h);
+        else glViewport(vp_x, vp_y, vp_w, vp_h);
+    }
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
@@ -1894,13 +2159,71 @@ done:
     g_in_pass = 0;
 }
 
+static void resolve_3d_fbo(const char *tag) {
+    if (!g_rt_3d_active || g_in_pass) return;
+    int fw = g_rt_3d_full_w > 0 ? g_rt_3d_full_w : g_vp_w;
+    int fh = g_rt_3d_full_h > 0 ? g_rt_3d_full_h : g_vp_h;
+    int rw = g_rt_3d.w, rh = g_rt_3d.h;
+    g_in_pass = 1;
+    struct SavedGL sv;
+    save_gl_state(&sv);
+    C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, 0);
+    if (g_sys_Viewport) g_sys_Viewport(0, 0, fw, fh);
+    else C_ORIG(Viewport, 0, 0, fw, fh);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    if (ensure_blit3d_prog()) {
+        static const float q[8] = { -1.f, -1.f, 1.f, -1.f, -1.f, 1.f, 1.f, 1.f };
+        glUseProgram(g_prog_blit3d);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, g_rt_3d.tex);
+        glUniform1i(g_loc_b3d_tex, 0);
+        for (int i = 1; i < MAX_SAVED_AT; i++) glDisableVertexAttribArray((GLuint)i);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, q);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+    restore_gl_state(&sv);
+    C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, 0);
+    if (g_sys_Viewport) g_sys_Viewport(0, 0, fw, fh);
+    else C_ORIG(Viewport, 0, 0, fw, fh);
+    if (sv.sc_on && rw > 0 && rh > 0) {
+        int sx = (int)((long long)sv.sc_box[0] * fw / rw);
+        int sy = (int)((long long)sv.sc_box[1] * fh / rh);
+        int sw = (int)((long long)sv.sc_box[2] * fw / rw);
+        int sh = (int)((long long)sv.sc_box[3] * fh / rh);
+        C_ORIG(Scissor, sx, sy, sw, sh);
+    }
+    g_rt_3d_active = 0;
+    g_game_cur_fbo = 0;
+    g_in_pass = 0;
+    if (g_frame_no == 5 || g_frame_no == 30 || (g_frame_no % 180) == 0) {
+        char bm[96]; snprintf(bm, sizeof(bm), "v3-r3d blit tag=%s %dx%d->%dx%d", tag, rw, rh, fw, fh); glog(bm);
+    }
+}
+
 static void begin_new_frame_state(void) {
+    if (g_rec_cnt > 0 || g_world_draws > 0 || g_3d_draws_est > 0 || g_empty_begins >= 2) {
+        g_last_world_draws = g_world_draws;
+        g_last_3d_draws = g_3d_draws_est;
+        g_empty_begins = 0;
+    } else {
+        g_empty_begins++;
+    }
     g_rec_cnt = 0;
     g_world_draws = 0;
+    g_3d_draws_est = 0;
     g_frame_composited = 0;
     g_scene_vp_valid = 0;
     g_frame_no++;
-    if (g_frame_no - g_cfg_chk_frame >= 90) {
+    apply_pending_ui();
+    if (!g_ui_override && g_frame_no - g_cfg_chk_frame >= 90) {
         g_cfg_chk_frame = g_frame_no;
         load_cfg();
     }
@@ -2056,6 +2379,22 @@ static void reflect_program(struct ProgRec *pr) {
 
 static void record_draw(int is_indexed, GLenum mode, GLsizei count,
                         GLenum idx_type, GLint first, const void *indices) {
+    if (g_rt_3d_active && !g_in_pass && g_cur_prog && count > 0) {
+        struct ProgRec *upr = prog_slot(g_cur_prog, 0);
+        if (upr && upr->linked) {
+            if (upr->role == ROLE_IGNORE || upr->is_ui) {
+                if (g_cfg_enabled && g_shadow_mode > 0 && !g_frame_composited && g_world_draws >= 3)
+                    run_deferred_shadow_composite("ui");
+                resolve_3d_fbo("ui");
+                return;
+            }
+            if (upr->role != ROLE_SKY) g_3d_draws_est++;
+        }
+    } else if (!g_in_pass && g_cur_prog && count > 0 && g_res_scale < 100) {
+        struct ProgRec *upr = prog_slot(g_cur_prog, 0);
+        if (upr && upr->linked && upr->role != ROLE_IGNORE && !upr->is_ui && upr->role != ROLE_SKY &&
+            g_vp_w >= 400 && g_vp_h >= 240) g_3d_draws_est++;
+    }
     if (!g_cfg_enabled || g_shadow_mode <= 0 || g_in_pass || g_frame_composited) return;
     if (!g_cur_prog || count <= 0) return;
 
@@ -2064,6 +2403,7 @@ static void record_draw(int is_indexed, GLenum mode, GLsizei count,
 
     if (pr->role == ROLE_IGNORE || pr->is_ui) {
         if (g_world_draws >= 3) run_deferred_shadow_composite("ui");
+        if (g_rt_3d_active) resolve_3d_fbo("ui");
         return;
     }
     if (pr->role == ROLE_SKY) return;
@@ -2088,6 +2428,7 @@ static void record_draw(int is_indexed, GLenum mode, GLsizei count,
 
     if (is_ortho_matrix(mvp)) {
         if (g_world_draws >= 3) run_deferred_shadow_composite("ui");
+        if (g_rt_3d_active) resolve_3d_fbo("ortho");
         return;
     }
 
@@ -2478,13 +2819,55 @@ static void hook_BindTexture(GLenum target, GLuint tex) {
     }
 }
 
+static void hook_BindFramebuffer(GLenum target, GLuint fb) {
+    if (!g_in_pass && target == GL_FRAMEBUFFER) {
+        if (g_fb_log_cnt < 16 && g_frame_no >= 2) {
+            int seen = 0;
+            for (int i = 0; i < g_fb_log_cnt; i++) if (g_fb_log_seen[i] == fb) { seen = 1; break; }
+            if (!seen) {
+                g_fb_log_seen[g_fb_log_cnt++] = fb;
+                char fm[96]; snprintf(fm, sizeof(fm), "v3-fb f=%u fb=%u vp=%dx%d r3d=%d",
+                                      g_frame_no, (unsigned)fb, (int)g_vp_w, (int)g_vp_h, g_rt_3d_active); glog(fm);
+            }
+        }
+        g_game_cur_fbo = fb;
+        if (fb == 0 && g_rt_3d_active && !g_frame_composited) {
+            C_ORIG(BindFramebuffer, target, g_rt_3d.fbo);
+            return;
+        }
+    }
+    C_ORIG(BindFramebuffer, target, fb);
+}
+
+static void hook_Scissor(GLint x, GLint y, GLsizei w, GLsizei h) {
+    if (!g_in_pass && g_rt_3d_active && g_game_cur_fbo == 0 && g_rt_3d_full_w > 0 && g_rt_3d_full_h > 0) {
+        int sx = (int)((long long)x * g_rt_3d.w / g_rt_3d_full_w);
+        int sy = (int)((long long)y * g_rt_3d.h / g_rt_3d_full_h);
+        int sw = (int)((long long)w * g_rt_3d.w / g_rt_3d_full_w);
+        int sh = (int)((long long)h * g_rt_3d.h / g_rt_3d_full_h);
+        C_ORIG(Scissor, sx, sy, sw, sh);
+        return;
+    }
+    C_ORIG(Scissor, x, y, w, h);
+}
+
 static void hook_Viewport(GLint x, GLint y, GLsizei w, GLsizei h) {
-    C_ORIG(Viewport, x, y, w, h);
     if (!g_in_pass) {
         g_vp_x = x; g_vp_y = y; g_vp_w = w; g_vp_h = h;
         if (w > g_max_vp_w) g_max_vp_w = w;
         if (h > g_max_vp_h) g_max_vp_h = h;
+        if (g_rt_3d_active && g_game_cur_fbo == 0 && g_rt_3d_full_w > 0 && g_rt_3d_full_h > 0) {
+            int sx = (int)((long long)x * g_rt_3d.w / g_rt_3d_full_w);
+            int sy = (int)((long long)y * g_rt_3d.h / g_rt_3d_full_h);
+            int sw = (int)((long long)w * g_rt_3d.w / g_rt_3d_full_w);
+            int sh = (int)((long long)h * g_rt_3d.h / g_rt_3d_full_h);
+            if (sw < 1) sw = 1;
+            if (sh < 1) sh = 1;
+            C_ORIG(Viewport, sx, sy, sw, sh);
+            return;
+        }
     }
+    C_ORIG(Viewport, x, y, w, h);
 }
 
 static void hook_Enable(GLenum cap) {
@@ -2516,6 +2899,27 @@ static void hook_Clear(GLbitfield mask) {
     if (!g_in_pass && (((mask & (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)) == (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)) || ((mask & GL_DEPTH_BUFFER_BIT) && g_frame_composited))) {
         if (g_vp_w >= 400 && g_vp_h >= 240 && (g_max_vp_w < 400 || g_vp_w * 4 >= g_max_vp_w * 3)) {
             begin_new_frame_state();
+            if (g_rt_3d_active) {
+                g_rt_3d_active = 0;
+                if (g_game_cur_fbo == 0) C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, 0);
+            }
+        }
+    }
+    if (!g_in_pass && g_game_cur_fbo == 0 && !g_frame_composited && g_res_scale < 100 &&
+        (g_last_world_draws >= 3 || g_last_3d_draws >= 3) && g_vp_w >= 400 && g_vp_h >= 240 &&
+        (g_max_vp_w < 400 || g_vp_w * 4 >= g_max_vp_w * 3) &&
+        ((mask & (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)) == (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT))) {
+        int pct = g_res_scale < 40 ? 40 : g_res_scale;
+        int rw = ((g_vp_w * pct + 50) / 100) & ~1;
+        int rh = ((g_vp_h * pct + 50) / 100) & ~1;
+        if (rw < 128) rw = 128;
+        if (rh < 128) rh = 128;
+        if (ensure_3d_rt(rw, rh)) {
+            g_rt_3d_active = 1;
+            g_rt_3d_full_w = g_vp_w;
+            g_rt_3d_full_h = g_vp_h;
+            C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, g_rt_3d.fbo);
+            C_ORIG(Viewport, 0, 0, g_rt_3d.w, g_rt_3d.h);
         }
     }
     C_ORIG(Clear, mask);
@@ -2541,6 +2945,7 @@ static EGLBoolean hook_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
     if (!g_in_pass && g_cfg_enabled && g_shadow_mode > 0 && !g_frame_composited && g_world_draws >= 3) {
         run_deferred_shadow_composite("swap");
     }
+    if (!g_in_pass && g_rt_3d_active) resolve_3d_fbo("swap");
     begin_new_frame_state();
     if (g_orig_eglSwapBuffers) return g_orig_eglSwapBuffers(dpy, surface);
     return eglSwapBuffers(dpy, surface);
@@ -2790,6 +3195,8 @@ static int try_install(int wait_modern) {
         { "glCullFace",                 (void *)hook_CullFace,                 (void **)&g_orig_CullFace },
         { "glFrontFace",                (void *)hook_FrontFace,                (void **)&g_orig_FrontFace },
         { "glClear",                    (void *)hook_Clear,                    (void **)&g_orig_Clear },
+        { "glBindFramebuffer",          (void *)hook_BindFramebuffer,          (void **)&g_orig_BindFramebuffer },
+        { "glScissor",                  (void *)hook_Scissor,                  (void **)&g_orig_Scissor },
         { "glDrawElements",             (void *)hook_DrawElements,             (void **)&g_orig_DrawElements },
         { "glDrawArrays",               (void *)hook_DrawArrays,               (void **)&g_orig_DrawArrays },
     };
