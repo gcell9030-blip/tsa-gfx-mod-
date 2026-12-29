@@ -321,6 +321,7 @@ static float g_sun_cfg[3] = { 0.45f, 0.78f, 0.42f };
 
 static int   g_fog_on = 0;
 static float g_fog_end = 260.0f;
+static float g_far_clip = 0.0f;
 static int   g_aniso = 8;
 
 static time_t   g_cfg_mtime = 0;
@@ -424,6 +425,7 @@ static void load_cfg(void) {
         else if (strcmp(k, "sun_z") == 0) g_sun_cfg[2] = strtof(v, NULL);
         else if (strcmp(k, "fog_on") == 0) g_fog_on = atoi(v) != 0;
         else if (strcmp(k, "fog_end") == 0) g_fog_end = strtof(v, NULL);
+        else if (strcmp(k, "far_clip") == 0) g_far_clip = strtof(v, NULL);
         else if (strcmp(k, "aniso") == 0) g_aniso = atoi(v);
     }
     fclose(fp);
@@ -444,6 +446,7 @@ static void load_cfg(void) {
     g_sh_normal_off = gf_clamp(g_sh_normal_off, 0.0f, 0.8f);
     g_sh_alpha_cut = gf_clamp(g_sh_alpha_cut, 0.05f, 0.95f);
     g_sh_fade_dist = gf_clamp(g_sh_fade_dist, 20.0f, 1000.0f);
+    if (g_far_clip > 0.0f) g_far_clip = gf_clamp(g_far_clip, 150.0f, 20000.0f);
     if (g_sh_pcf != 1 && g_sh_pcf != 5 && g_sh_pcf != 9) g_sh_pcf = 5;
     if (g_sh_cull < 0 || g_sh_cull > 2) g_sh_cull = 1;
 }
@@ -2198,39 +2201,71 @@ static void hook_DeleteProgram(GLuint program) {
     C_ORIG(DeleteProgram, program);
 }
 
+static int apply_far_clip(float m[16]) {
+    if (g_far_clip <= 0.0f) return 0;
+    struct FrustumP f;
+    if (!extract_frustum_from_mvp(m, &f, 0)) return 0;
+    if (f.far_z <= g_far_clip + 1.0f) return 0;
+    if (g_far_clip <= f.near_z * 8.0f) return 0;
+
+    float n = f.near_z;
+    float fc = g_far_clip;
+    float p22_new = -(fc + n) / (fc - n);
+    float p23_new = -(2.0f * fc * n) / (fc - n);
+
+    m[2]  = -p22_new * m[3];
+    m[6]  = -p22_new * m[7];
+    m[10] = -p22_new * m[11];
+    m[14] = -p22_new * m[15] + p23_new;
+    return 1;
+}
+
 static void hook_UniformMatrix4fv(GLint loc, GLsizei count, GLboolean transpose, const GLfloat *val) {
-    C_ORIG(UniformMatrix4fv, loc, count, transpose, val);
-    if (g_in_pass || !g_cfg_enabled || !val || count != 1 || !g_cur_prog) return;
+    if (g_in_pass || !g_cfg_enabled || !val || count != 1 || !g_cur_prog) {
+        C_ORIG(UniformMatrix4fv, loc, count, transpose, val);
+        return;
+    }
 
     struct ProgRec *pr = prog_slot(g_cur_prog, 0);
-    if (!pr || pr->role == ROLE_IGNORE || pr->role == ROLE_SKY) return;
+    if (!pr || pr->role == ROLE_IGNORE || pr->role == ROLE_SKY) {
+        C_ORIG(UniformMatrix4fv, loc, count, transpose, val);
+        return;
+    }
 
     float m[16];
     if (transpose) mat4_transpose(val, m);
     else memcpy(m, val, sizeof(m));
 
+    int patched = 0;
     if (loc == pr->loc_mvp && pr->loc_mvp >= 0) {
+        patched = apply_far_clip(m);
         memcpy(pr->last_mvp, m, sizeof(m));
         pr->has_mvp = 1;
     } else if (loc == pr->loc_model && pr->loc_model >= 0) {
         memcpy(pr->last_model, m, sizeof(m));
         pr->has_model = 1;
     } else if (loc == pr->loc_vp && pr->loc_vp >= 0) {
+        patched = apply_far_clip(m);
         memcpy(pr->last_vp, m, sizeof(m));
         pr->has_vp = 1;
     } else if (loc == pr->loc_mv && pr->loc_mv >= 0) {
         memcpy(pr->last_mv, m, sizeof(m));
         pr->has_mv = 1;
     } else if (loc == pr->loc_proj && pr->loc_proj >= 0) {
+        patched = apply_far_clip(m);
         memcpy(pr->last_proj, m, sizeof(m));
         pr->has_proj = 1;
     } else if (pr->loc_mvp < 0 && !pr->has_vp && !pr->has_proj) {
         if (pr->auto_mvp_loc == loc || extract_frustum_from_mvp(m, NULL, 0)) {
             pr->auto_mvp_loc = loc;
+            patched = apply_far_clip(m);
             memcpy(pr->last_mvp, m, sizeof(m));
             pr->has_mvp = 1;
         }
     }
+
+    if (patched) C_ORIG(UniformMatrix4fv, loc, count, GL_FALSE, m);
+    else C_ORIG(UniformMatrix4fv, loc, count, transpose, val);
 }
 
 static void record_light_vec(GLint loc, float x, float y, float z) {
