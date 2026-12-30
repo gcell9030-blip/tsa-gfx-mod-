@@ -3224,23 +3224,66 @@ static EGLBoolean hook_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
     return eglSwapBuffers(dpy, surface);
 }
 
-/* ---------- ELF GOT Installer (ARMv7) ---------- */
+/* ---------- ELF GOT Installer (ARMv7 & ARM64) ---------- */
+
+#ifndef R_AARCH64_GLOB_DAT
+#define R_AARCH64_GLOB_DAT 1025
+#endif
+#ifndef R_AARCH64_JUMP_SLOT
+#define R_AARCH64_JUMP_SLOT 1026
+#endif
+
+#if defined(__aarch64__) || defined(__LP64__)
+typedef Elf64_Dyn  Gfx_Dyn;
+typedef Elf64_Phdr Gfx_Phdr;
+typedef Elf64_Half Gfx_Half;
+typedef Elf64_Addr Gfx_Addr;
+typedef Elf64_Sym  Gfx_Sym;
+typedef Elf64_Rela Gfx_Rel;
+#define GFX_R_TYPE(x)   ELF64_R_TYPE(x)
+#define GFX_R_SYM(x)    ELF64_R_SYM(x)
+#define GFX_DT_REL      DT_RELA
+#define GFX_DT_RELSZ    DT_RELASZ
+#define GFX_R_GLOB_DAT  R_AARCH64_GLOB_DAT
+#define GFX_R_JUMP_SLOT R_AARCH64_JUMP_SLOT
+#define GFX_ARCH_STR    "arm64"
+#else
+typedef Elf32_Dyn  Gfx_Dyn;
+typedef Elf32_Phdr Gfx_Phdr;
+typedef Elf32_Half Gfx_Half;
+typedef Elf32_Addr Gfx_Addr;
+typedef Elf32_Sym  Gfx_Sym;
+typedef Elf32_Rel  Gfx_Rel;
+#define GFX_R_TYPE(x)   ELF32_R_TYPE(x)
+#define GFX_R_SYM(x)    ELF32_R_SYM(x)
+#define GFX_DT_REL      DT_REL
+#define GFX_DT_RELSZ    DT_RELSZ
+#define GFX_R_GLOB_DAT  R_ARM_GLOB_DAT
+#define GFX_R_JUMP_SLOT R_ARM_JUMP_SLOT
+#define GFX_ARCH_STR    "arm32"
+#endif
 
 struct ModInfo {
     uintptr_t base, lo, hi;
-    const Elf32_Dyn *dyn;
+    const Gfx_Dyn *dyn;
     int found;
 };
 
 static struct ModInfo g_target;
 static struct ModInfo g_modern;
 
+static int is_target_trainz(const char *nm) {
+    if (!nm) return 0;
+    return strstr(nm, "libtrainz_ang1gs.so") ||
+           strstr(nm, "libtrainz_ang17tgs.so") ||
+           strstr(nm, "libtrainz64.so");
+}
+
 static int phdr_cb(struct dl_phdr_info *info, size_t sz, void *data) {
     (void)sz; (void)data;
     if (!info->dlpi_name) return 0;
     struct ModInfo *dst = NULL;
-    if (strstr(info->dlpi_name, "libtrainz_ang1gs.so") ||
-        strstr(info->dlpi_name, "libtrainz_ang17tgs.so")) dst = &g_target;
+    if (is_target_trainz(info->dlpi_name)) dst = &g_target;
     else if (strstr(info->dlpi_name, "libtrainz_modern.so")) dst = &g_modern;
     if (!dst) return 0;
 
@@ -3248,22 +3291,22 @@ static int phdr_cb(struct dl_phdr_info *info, size_t sz, void *data) {
     dst->lo = UINTPTR_MAX;
     dst->hi = 0;
     dst->dyn = NULL;
-    for (Elf32_Half i = 0; i < info->dlpi_phnum; i++) {
-        const Elf32_Phdr *ph = &info->dlpi_phdr[i];
+    for (Gfx_Half i = 0; i < info->dlpi_phnum; i++) {
+        const Gfx_Phdr *ph = &info->dlpi_phdr[i];
         if (ph->p_type == PT_LOAD) {
             uintptr_t a = dst->base + ph->p_vaddr;
             uintptr_t b = a + ph->p_memsz;
             if (a < dst->lo) dst->lo = a;
             if (b > dst->hi) dst->hi = b;
         } else if (ph->p_type == PT_DYNAMIC) {
-            dst->dyn = (const Elf32_Dyn *)(dst->base + ph->p_vaddr);
+            dst->dyn = (const Gfx_Dyn *)(dst->base + ph->p_vaddr);
         }
     }
     dst->found = (dst->dyn != NULL);
     return 0;
 }
 
-static uintptr_t dyn_ptr(const struct ModInfo *m, Elf32_Addr p) {
+static uintptr_t dyn_ptr(const struct ModInfo *m, Gfx_Addr p) {
     if (!p) return 0;
     if (p >= m->lo && p < m->hi) return (uintptr_t)p;
     return m->base + (uintptr_t)p;
@@ -3275,16 +3318,16 @@ struct HookEntry {
     void      **orig;
 };
 
-static int scan_rel(const struct ModInfo *m, const Elf32_Rel *rels, size_t nrel,
-                    const Elf32_Sym *syms, const char *strs, size_t strsz,
+static int scan_rel(const struct ModInfo *m, const Gfx_Rel *rels, size_t nrel,
+                    const Gfx_Sym *syms, const char *strs, size_t strsz,
                     struct HookEntry *hs, size_t nh, int check_modern) {
     long pgsz = sysconf(_SC_PAGESIZE);
     if (pgsz <= 0) pgsz = 4096;
     int patched = 0;
     for (size_t i = 0; i < nrel; i++) {
-        unsigned t = ELF32_R_TYPE(rels[i].r_info);
-        if (t != R_ARM_GLOB_DAT && t != R_ARM_JUMP_SLOT) continue;
-        const Elf32_Sym *sym = &syms[ELF32_R_SYM(rels[i].r_info)];
+        unsigned t = (unsigned)GFX_R_TYPE(rels[i].r_info);
+        if (t != GFX_R_GLOB_DAT && t != GFX_R_JUMP_SLOT) continue;
+        const Gfx_Sym *sym = &syms[GFX_R_SYM(rels[i].r_info)];
         if (sym->st_name >= strsz) continue;
         const char *nm = strs + sym->st_name;
         for (size_t k = 0; k < nh; k++) {
@@ -3317,17 +3360,17 @@ static int is_sys_lib(const char *nm) {
 }
 
 static int scan_rel_egl(const struct ModInfo *m, const char *libname,
-                        const Elf32_Rel *rels, size_t nrel,
-                        const Elf32_Sym *syms, const char *strs, size_t strsz,
+                        const Gfx_Rel *rels, size_t nrel,
+                        const Gfx_Sym *syms, const char *strs, size_t strsz,
                         struct HookEntry *hs, size_t nh) {
     if (nrel > 200000) return 0;
     long pgsz = sysconf(_SC_PAGESIZE);
     if (pgsz <= 0) pgsz = 4096;
     int patched = 0;
     for (size_t i = 0; i < nrel; i++) {
-        unsigned t = ELF32_R_TYPE(rels[i].r_info);
-        if (t != R_ARM_GLOB_DAT && t != R_ARM_JUMP_SLOT) continue;
-        const Elf32_Sym *sym = &syms[ELF32_R_SYM(rels[i].r_info)];
+        unsigned t = (unsigned)GFX_R_TYPE(rels[i].r_info);
+        if (t != GFX_R_GLOB_DAT && t != GFX_R_JUMP_SLOT) continue;
+        const Gfx_Sym *sym = &syms[GFX_R_SYM(rels[i].r_info)];
         if (sym->st_name >= strsz) continue;
         const char *nm = strs + sym->st_name;
         for (size_t k = 0; k < nh; k++) {
@@ -3357,36 +3400,36 @@ static int extra_egl_cb(struct dl_phdr_info *info, size_t sz, void *data) {
     const char *nm = info->dlpi_name;
     if (is_sys_lib(nm)) return 0;
     if (strstr(nm, "libtrainz_gfx.so")) return 0;
-    if (strstr(nm, "libtrainz_ang1gs.so") || strstr(nm, "libtrainz_ang17tgs.so")) return 0;
+    if (is_target_trainz(nm)) return 0;
 
     struct ModInfo mi;
     memset(&mi, 0, sizeof(mi));
     mi.base = (uintptr_t)info->dlpi_addr;
     mi.lo = UINTPTR_MAX;
-    for (Elf32_Half i = 0; i < info->dlpi_phnum; i++) {
-        const Elf32_Phdr *ph = &info->dlpi_phdr[i];
+    for (Gfx_Half i = 0; i < info->dlpi_phnum; i++) {
+        const Gfx_Phdr *ph = &info->dlpi_phdr[i];
         if (ph->p_type == PT_LOAD) {
             uintptr_t a = mi.base + ph->p_vaddr;
             uintptr_t b = a + ph->p_memsz;
             if (a < mi.lo) mi.lo = a;
             if (b > mi.hi) mi.hi = b;
         } else if (ph->p_type == PT_DYNAMIC) {
-            mi.dyn = (const Elf32_Dyn *)(mi.base + ph->p_vaddr);
+            mi.dyn = (const Gfx_Dyn *)(mi.base + ph->p_vaddr);
         }
     }
     if (!mi.dyn) return 0;
 
     uintptr_t str_p = 0, sym_p = 0, rel_p = 0, jmp_p = 0;
     size_t str_sz = 0, rel_sz = 0, jmp_sz = 0;
-    for (const Elf32_Dyn *d = mi.dyn; d->d_tag != DT_NULL; d++) {
+    for (const Gfx_Dyn *d = mi.dyn; d->d_tag != DT_NULL; d++) {
         switch (d->d_tag) {
             case DT_STRTAB:   str_p = dyn_ptr(&mi, d->d_un.d_ptr); break;
-            case DT_STRSZ:    str_sz = d->d_un.d_val; break;
+            case DT_STRSZ:    str_sz = (size_t)d->d_un.d_val; break;
             case DT_SYMTAB:   sym_p = dyn_ptr(&mi, d->d_un.d_ptr); break;
-            case DT_REL:      rel_p = dyn_ptr(&mi, d->d_un.d_ptr); break;
-            case DT_RELSZ:    rel_sz = d->d_un.d_val; break;
+            case GFX_DT_REL:   rel_p = dyn_ptr(&mi, d->d_un.d_ptr); break;
+            case GFX_DT_RELSZ: rel_sz = (size_t)d->d_un.d_val; break;
             case DT_JMPREL:   jmp_p = dyn_ptr(&mi, d->d_un.d_ptr); break;
-            case DT_PLTRELSZ: jmp_sz = d->d_un.d_val; break;
+            case DT_PLTRELSZ: jmp_sz = (size_t)d->d_un.d_val; break;
             default: break;
         }
     }
@@ -3397,12 +3440,12 @@ static int extra_egl_cb(struct dl_phdr_info *info, size_t sz, void *data) {
         { "eglSwapBuffers",  (void *)hook_eglSwapBuffers,  (void **)&g_orig_eglSwapBuffers },
     };
     if (rel_p && rel_sz) {
-        ctx->patched += scan_rel_egl(&mi, nm, (const Elf32_Rel *)rel_p, rel_sz / sizeof(Elf32_Rel),
-                                     (const Elf32_Sym *)sym_p, (const char *)str_p, str_sz, hs_egl, 2);
+        ctx->patched += scan_rel_egl(&mi, nm, (const Gfx_Rel *)rel_p, rel_sz / sizeof(Gfx_Rel),
+                                     (const Gfx_Sym *)sym_p, (const char *)str_p, str_sz, hs_egl, 2);
     }
     if (jmp_p && jmp_sz) {
-        ctx->patched += scan_rel_egl(&mi, nm, (const Elf32_Rel *)jmp_p, jmp_sz / sizeof(Elf32_Rel),
-                                     (const Elf32_Sym *)sym_p, (const char *)str_p, str_sz, hs_egl, 2);
+        ctx->patched += scan_rel_egl(&mi, nm, (const Gfx_Rel *)jmp_p, jmp_sz / sizeof(Gfx_Rel),
+                                     (const Gfx_Sym *)sym_p, (const char *)str_p, str_sz, hs_egl, 2);
     }
     return 0;
 }
@@ -3420,15 +3463,15 @@ static int try_install(int wait_modern) {
 
     uintptr_t str_p = 0, sym_p = 0, rel_p = 0, jmp_p = 0;
     size_t str_sz = 0, rel_sz = 0, jmp_sz = 0;
-    for (const Elf32_Dyn *d = g_target.dyn; d->d_tag != DT_NULL; d++) {
+    for (const Gfx_Dyn *d = g_target.dyn; d->d_tag != DT_NULL; d++) {
         switch (d->d_tag) {
             case DT_STRTAB:   str_p = dyn_ptr(&g_target, d->d_un.d_ptr); break;
-            case DT_STRSZ:    str_sz = d->d_un.d_val; break;
+            case DT_STRSZ:    str_sz = (size_t)d->d_un.d_val; break;
             case DT_SYMTAB:   sym_p = dyn_ptr(&g_target, d->d_un.d_ptr); break;
-            case DT_REL:      rel_p = dyn_ptr(&g_target, d->d_un.d_ptr); break;
-            case DT_RELSZ:    rel_sz = d->d_un.d_val; break;
+            case GFX_DT_REL:   rel_p = dyn_ptr(&g_target, d->d_un.d_ptr); break;
+            case GFX_DT_RELSZ: rel_sz = (size_t)d->d_un.d_val; break;
             case DT_JMPREL:   jmp_p = dyn_ptr(&g_target, d->d_un.d_ptr); break;
-            case DT_PLTRELSZ: jmp_sz = d->d_un.d_val; break;
+            case DT_PLTRELSZ: jmp_sz = (size_t)d->d_un.d_val; break;
             default: break;
         }
     }
@@ -3476,21 +3519,21 @@ static int try_install(int wait_modern) {
     size_t nh = sizeof(hs) / sizeof(hs[0]);
 
     if (wait_modern && g_modern.found && rel_p && rel_sz) {
-        int chk = scan_rel(&g_target, (const Elf32_Rel *)rel_p, rel_sz / sizeof(Elf32_Rel),
-                           (const Elf32_Sym *)sym_p, (const char *)str_p, str_sz, hs, 1, 1);
+        int chk = scan_rel(&g_target, (const Gfx_Rel *)rel_p, rel_sz / sizeof(Gfx_Rel),
+                           (const Gfx_Sym *)sym_p, (const char *)str_p, str_sz, hs, 1, 1);
         if (chk < 0) return 0;
         g_installed = 1;
     }
 
     int tot = 0;
     if (rel_p && rel_sz) {
-        int r = scan_rel(&g_target, (const Elf32_Rel *)rel_p, rel_sz / sizeof(Elf32_Rel),
-                         (const Elf32_Sym *)sym_p, (const char *)str_p, str_sz, hs, nh, 0);
+        int r = scan_rel(&g_target, (const Gfx_Rel *)rel_p, rel_sz / sizeof(Gfx_Rel),
+                         (const Gfx_Sym *)sym_p, (const char *)str_p, str_sz, hs, nh, 0);
         if (r > 0) tot += r;
     }
     if (jmp_p && jmp_sz) {
-        int r = scan_rel(&g_target, (const Elf32_Rel *)jmp_p, jmp_sz / sizeof(Elf32_Rel),
-                         (const Elf32_Sym *)sym_p, (const char *)str_p, str_sz, hs, nh, 0);
+        int r = scan_rel(&g_target, (const Gfx_Rel *)jmp_p, jmp_sz / sizeof(Gfx_Rel),
+                         (const Gfx_Sym *)sym_p, (const char *)str_p, str_sz, hs, nh, 0);
         if (r > 0) tot += r;
     }
     if (tot > 0) {
@@ -3505,8 +3548,8 @@ static int try_install(int wait_modern) {
         }
         char msg[384];
         snprintf(msg, sizeof(msg),
-                 "v3 installed %d/%u GOT hooks (modern=%d dump=%d sh_mode=%d) miss=[%s]",
-                 tot, (unsigned)nh, g_modern.found, g_cfg_dump, g_shadow_mode, miss);
+                 "v3(%s) installed %d/%u GOT hooks (modern=%d dump=%d sh_mode=%d) miss=[%s]",
+                 GFX_ARCH_STR, tot, (unsigned)nh, g_modern.found, g_cfg_dump, g_shadow_mode, miss);
         glog(msg);
     }
     if (g_installed && !g_orig_eglSwapBuffers) scan_extra_egl_hooks();
@@ -3548,4 +3591,14 @@ Java_com_n3vgames_android_trainz_TrainzGfx_installHooks(JNIEnv *env, jclass cls)
     int ok = g_installed ? 1 : try_install(0);
     pthread_mutex_unlock(&g_mu);
     return ok;
+}
+
+__attribute__((visibility("default"))) void tsagfx_on_swap(void) {
+    begin_new_frame_state();
+}
+
+JNIEXPORT void JNICALL
+Java_com_n3vgames_android_trainz_TrainzGfx_onSwapBuffers(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    begin_new_frame_state();
 }
