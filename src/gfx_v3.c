@@ -588,7 +588,7 @@ __attribute__((visibility("default"))) int tsagfx_get_res_scale(void) {
     return __atomic_load_n(&g_mir_res, __ATOMIC_ACQUIRE);
 }
 __attribute__((visibility("default"))) void tsagfx_set_shadow_size(int sz) {
-    if (sz > 0) { if (sz < 256) sz = 256; if (sz > 1024) sz = 1024; }
+    if (sz > 0) { if (sz < 256) sz = 256; if (sz > 2048) sz = 2048; }
     else sz = 0;
     __atomic_store_n(&g_pend_sh, sz, __ATOMIC_RELEASE);
     __atomic_store_n(&g_mir_sh, sz, __ATOMIC_RELEASE);
@@ -704,9 +704,9 @@ static void load_cfg(void) {
     fclose(fp);
 
     if (g_sh_size < 256) g_sh_size = 256;
-    if (g_sh_size > 1024) g_sh_size = 1024;
+    if (g_sh_size > 2048) g_sh_size = 2048;
     if (g_sh_far_size < 256) g_sh_far_size = 256;
-    if (g_sh_far_size > 1024) g_sh_far_size = 1024;
+    if (g_sh_far_size > 2048) g_sh_far_size = 2048;
     g_sh_range = gf_clamp(g_sh_range, 10.0f, 300.0f);
     g_sh_depth = gf_clamp(g_sh_depth, 40.0f, 1200.0f);
     g_sh_far_range = gf_clamp(g_sh_far_range, g_sh_range + 10.0f, 600.0f);
@@ -1434,7 +1434,7 @@ static const char *FS_COMP =
     "}\n"
     "vec3 reconViewPos(vec2 uv, float d) {\n"
     "    float z_ndc = d * 2.0 - 1.0;\n"
-    "    float z_view = -uProjZ.y / (z_ndc + uProjZ.x);\n"
+    "    float z_view = -uProjZ.y / min(z_ndc + uProjZ.x, -1e-5);\n"
     "    float z_dist = max(-z_view, 0.01);\n"
     "    vec2 ndc = uv * 2.0 - 1.0;\n"
     "    vec3 ray = vec3((ndc.x + uProjParams.z) / uProjParams.x,\n"
@@ -1811,6 +1811,7 @@ struct SavedAttr {
 
 static int ensure_blit3d_prog(void) {
     if (g_prog_blit3d) return 1;
+    init_sys_gl();
     static const char *vs_src =
         "attribute vec2 aPos;\n"
         "varying vec2 vUv;\n"
@@ -1820,23 +1821,8 @@ static int ensure_blit3d_prog(void) {
         "varying vec2 vUv;\n"
         "uniform sampler2D uTex;\n"
         "void main(){ gl_FragColor=texture2D(uTex,vUv); }\n";
-    GLuint vs = glCreateShader(GL_VERTEX_SHADER);
-    glShaderSource(vs, 1, &vs_src, NULL);
-    glCompileShader(vs);
-    GLint ok = 0; glGetShaderiv(vs, GL_COMPILE_STATUS, &ok);
-    if (!ok) { glDeleteShader(vs); return 0; }
-    GLuint fs = glCreateShader(GL_FRAGMENT_SHADER);
-    glShaderSource(fs, 1, &fs_src, NULL);
-    glCompileShader(fs);
-    ok = 0; glGetShaderiv(fs, GL_COMPILE_STATUS, &ok);
-    if (!ok) { glDeleteShader(vs); glDeleteShader(fs); return 0; }
-    GLuint pg = glCreateProgram();
-    glAttachShader(pg, vs); glAttachShader(pg, fs);
-    glBindAttribLocation(pg, 0, "aPos");
-    glLinkProgram(pg);
-    glDeleteShader(vs); glDeleteShader(fs);
-    ok = 0; glGetProgramiv(pg, GL_LINK_STATUS, &ok);
-    if (!ok) { glDeleteProgram(pg); return 0; }
+    GLuint pg = link_internal_prog(vs_src, fs_src, "aPos", NULL, "blit3d");
+    if (!pg) return 0;
     g_prog_blit3d = pg;
     g_loc_b3d_tex = glGetUniformLocation(pg, "uTex");
     return 1;
@@ -2640,7 +2626,8 @@ static void init_aniso_once(void) {
 }
 
 static int is_internal_tex(GLuint tex) {
-    return tex != 0 && (tex == g_rt_scene.tex || tex == g_rt_sh_near.tex || tex == g_rt_sh_far.tex);
+    return tex != 0 && (tex == g_rt_scene.tex || tex == g_rt_sh_near.tex ||
+                        tex == g_rt_sh_far.tex || tex == g_rt_3d.tex);
 }
 
 /* ---------- Hooks ---------- */
@@ -2653,6 +2640,7 @@ static int g_fs_highp_ok = -1;
 
 static int check_fs_highp(void) {
     if (g_fs_highp_ok < 0) {
+        if (eglGetCurrentContext() == EGL_NO_CONTEXT) return 0;
         GLint range[2] = { 0, 0 }, prec = 0;
         glGetShaderPrecisionFormat(GL_FRAGMENT_SHADER, GL_HIGH_FLOAT, range, &prec);
         g_fs_highp_ok = (prec > 0) ? 1 : 0;
@@ -2864,6 +2852,7 @@ static void hook_UseProgram(GLuint program) {
 
 static void hook_DeleteShader(GLuint shader) {
     if (!g_in_pass) {
+        hp_clear(shader);
         struct ShaderRec *sr = shader_slot(shader, 0);
         if (sr) memset(sr, 0, sizeof(*sr));
     }
@@ -3308,7 +3297,7 @@ static int phdr_cb(struct dl_phdr_info *info, size_t sz, void *data) {
 
 static uintptr_t dyn_ptr(const struct ModInfo *m, Gfx_Addr p) {
     if (!p) return 0;
-    if (p >= m->lo && p < m->hi) return (uintptr_t)p;
+    if (m->lo < m->hi && p >= m->lo && p < m->hi) return (uintptr_t)p;
     return m->base + (uintptr_t)p;
 }
 
@@ -3321,6 +3310,7 @@ struct HookEntry {
 static int scan_rel(const struct ModInfo *m, const Gfx_Rel *rels, size_t nrel,
                     const Gfx_Sym *syms, const char *strs, size_t strsz,
                     struct HookEntry *hs, size_t nh, int check_modern) {
+    if (nrel > 200000) return 0;
     long pgsz = sysconf(_SC_PAGESIZE);
     if (pgsz <= 0) pgsz = 4096;
     int patched = 0;
@@ -3332,15 +3322,22 @@ static int scan_rel(const struct ModInfo *m, const Gfx_Rel *rels, size_t nrel,
         const char *nm = strs + sym->st_name;
         for (size_t k = 0; k < nh; k++) {
             if (strcmp(nm, hs[k].sym) != 0) continue;
-            uintptr_t *slot = (uintptr_t *)(m->base + rels[i].r_offset);
+            uintptr_t sa = m->base + (uintptr_t)rels[i].r_offset;
+            if (m->lo < m->hi && (sa < m->lo || sa + sizeof(uintptr_t) > m->hi)) continue;
+            uintptr_t *slot = (uintptr_t *)sa;
             uintptr_t cur = *slot;
-            if (check_modern && g_modern.found && strcmp(nm, "glShaderSource") == 0) {
-                if (!(cur >= g_modern.lo && cur < g_modern.hi)) return -1;
+            if (!cur) continue;
+            if (check_modern) {
+                if (g_modern.found && strcmp(nm, "glShaderSource") == 0) {
+                    if (cur >= g_modern.lo && cur < g_modern.hi) return 1;
+                    if (cur != (uintptr_t)hs[k].repl) return -1;
+                }
+                continue;
             }
             if (cur == (uintptr_t)hs[k].repl) continue;
-            uintptr_t pg = (uintptr_t)slot & ~((uintptr_t)pgsz - 1);
+            uintptr_t pg = sa & ~((uintptr_t)pgsz - 1);
             if (mprotect((void *)pg, (size_t)pgsz, PROT_READ | PROT_WRITE) != 0) continue;
-            *hs[k].orig = (void *)cur;
+            if (*hs[k].orig == NULL) *hs[k].orig = (void *)cur;
             *slot = (uintptr_t)hs[k].repl;
             __sync_synchronize();
             patched++;
@@ -3375,10 +3372,12 @@ static int scan_rel_egl(const struct ModInfo *m, const char *libname,
         const char *nm = strs + sym->st_name;
         for (size_t k = 0; k < nh; k++) {
             if (strcmp(nm, hs[k].sym) != 0) continue;
-            uintptr_t *slot = (uintptr_t *)(m->base + rels[i].r_offset);
+            uintptr_t sa = m->base + (uintptr_t)rels[i].r_offset;
+            if (m->lo < m->hi && (sa < m->lo || sa + sizeof(uintptr_t) > m->hi)) continue;
+            uintptr_t *slot = (uintptr_t *)sa;
             uintptr_t cur = *slot;
             if (!cur || cur == (uintptr_t)hs[k].repl) continue;
-            uintptr_t pg = (uintptr_t)slot & ~((uintptr_t)pgsz - 1);
+            uintptr_t pg = sa & ~((uintptr_t)pgsz - 1);
             if (mprotect((void *)pg, (size_t)pgsz, PROT_READ | PROT_WRITE) != 0) continue;
             if (*hs[k].orig == NULL) *hs[k].orig = (void *)cur;
             *slot = (uintptr_t)hs[k].repl;
@@ -3419,7 +3418,7 @@ static int extra_egl_cb(struct dl_phdr_info *info, size_t sz, void *data) {
     }
     if (!mi.dyn) return 0;
 
-    uintptr_t str_p = 0, sym_p = 0, rel_p = 0, jmp_p = 0;
+    uintptr_t str_p = 0, sym_p = 0, rel_p = 0, jmp_p = 0, plt_rel = 0;
     size_t str_sz = 0, rel_sz = 0, jmp_sz = 0;
     for (const Gfx_Dyn *d = mi.dyn; d->d_tag != DT_NULL; d++) {
         switch (d->d_tag) {
@@ -3430,6 +3429,7 @@ static int extra_egl_cb(struct dl_phdr_info *info, size_t sz, void *data) {
             case GFX_DT_RELSZ: rel_sz = (size_t)d->d_un.d_val; break;
             case DT_JMPREL:   jmp_p = dyn_ptr(&mi, d->d_un.d_ptr); break;
             case DT_PLTRELSZ: jmp_sz = (size_t)d->d_un.d_val; break;
+            case DT_PLTREL:   plt_rel = (uintptr_t)d->d_un.d_val; break;
             default: break;
         }
     }
@@ -3443,7 +3443,7 @@ static int extra_egl_cb(struct dl_phdr_info *info, size_t sz, void *data) {
         ctx->patched += scan_rel_egl(&mi, nm, (const Gfx_Rel *)rel_p, rel_sz / sizeof(Gfx_Rel),
                                      (const Gfx_Sym *)sym_p, (const char *)str_p, str_sz, hs_egl, 2);
     }
-    if (jmp_p && jmp_sz) {
+    if (jmp_p && jmp_sz && (plt_rel == 0 || plt_rel == GFX_DT_REL)) {
         ctx->patched += scan_rel_egl(&mi, nm, (const Gfx_Rel *)jmp_p, jmp_sz / sizeof(Gfx_Rel),
                                      (const Gfx_Sym *)sym_p, (const char *)str_p, str_sz, hs_egl, 2);
     }
@@ -3461,7 +3461,7 @@ static int try_install(int wait_modern) {
     dl_iterate_phdr(phdr_cb, NULL);
     if (!g_target.found) return 0;
 
-    uintptr_t str_p = 0, sym_p = 0, rel_p = 0, jmp_p = 0;
+    uintptr_t str_p = 0, sym_p = 0, rel_p = 0, jmp_p = 0, plt_rel = 0;
     size_t str_sz = 0, rel_sz = 0, jmp_sz = 0;
     for (const Gfx_Dyn *d = g_target.dyn; d->d_tag != DT_NULL; d++) {
         switch (d->d_tag) {
@@ -3472,6 +3472,7 @@ static int try_install(int wait_modern) {
             case GFX_DT_RELSZ: rel_sz = (size_t)d->d_un.d_val; break;
             case DT_JMPREL:   jmp_p = dyn_ptr(&g_target, d->d_un.d_ptr); break;
             case DT_PLTRELSZ: jmp_sz = (size_t)d->d_un.d_val; break;
+            case DT_PLTREL:   plt_rel = (uintptr_t)d->d_un.d_val; break;
             default: break;
         }
     }
@@ -3518,11 +3519,18 @@ static int try_install(int wait_modern) {
     };
     size_t nh = sizeof(hs) / sizeof(hs[0]);
 
-    if (wait_modern && g_modern.found && rel_p && rel_sz) {
-        int chk = scan_rel(&g_target, (const Gfx_Rel *)rel_p, rel_sz / sizeof(Gfx_Rel),
+    if (wait_modern && g_modern.found) {
+        int chk = 0;
+        if (rel_p && rel_sz) {
+            chk = scan_rel(&g_target, (const Gfx_Rel *)rel_p, rel_sz / sizeof(Gfx_Rel),
                            (const Gfx_Sym *)sym_p, (const char *)str_p, str_sz, hs, 1, 1);
-        if (chk < 0) return 0;
-        g_installed = 1;
+            if (chk < 0) return 0;
+        }
+        if (chk == 0 && jmp_p && jmp_sz && (plt_rel == 0 || plt_rel == GFX_DT_REL)) {
+            chk = scan_rel(&g_target, (const Gfx_Rel *)jmp_p, jmp_sz / sizeof(Gfx_Rel),
+                           (const Gfx_Sym *)sym_p, (const char *)str_p, str_sz, hs, 1, 1);
+            if (chk < 0) return 0;
+        }
     }
 
     int tot = 0;
@@ -3531,25 +3539,28 @@ static int try_install(int wait_modern) {
                          (const Gfx_Sym *)sym_p, (const char *)str_p, str_sz, hs, nh, 0);
         if (r > 0) tot += r;
     }
-    if (jmp_p && jmp_sz) {
+    if (jmp_p && jmp_sz && (plt_rel == 0 || plt_rel == GFX_DT_REL)) {
         int r = scan_rel(&g_target, (const Gfx_Rel *)jmp_p, jmp_sz / sizeof(Gfx_Rel),
                          (const Gfx_Sym *)sym_p, (const char *)str_p, str_sz, hs, nh, 0);
         if (r > 0) tot += r;
     }
     if (tot > 0) {
         g_installed = 1;
+        size_t uniq = 0;
         char miss[192];
         size_t mp = 0;
         miss[0] = '\0';
         for (size_t k = 0; k < nh; k++) {
-            if (*hs[k].orig == NULL && mp + strlen(hs[k].sym) + 2 < sizeof(miss)) {
+            if (*hs[k].orig != NULL) {
+                uniq++;
+            } else if (mp + strlen(hs[k].sym) + 2 < sizeof(miss)) {
                 mp += (size_t)snprintf(miss + mp, sizeof(miss) - mp, "%s ", hs[k].sym);
             }
         }
         char msg[384];
         snprintf(msg, sizeof(msg),
-                 "v3(%s) installed %d/%u GOT hooks (modern=%d dump=%d sh_mode=%d) miss=[%s]",
-                 GFX_ARCH_STR, tot, (unsigned)nh, g_modern.found, g_cfg_dump, g_shadow_mode, miss);
+                 "v3(%s) installed %u/%u hooks (%d slots, modern=%d dump=%d sh_mode=%d) miss=[%s]",
+                 GFX_ARCH_STR, (unsigned)uniq, (unsigned)nh, tot, g_modern.found, g_cfg_dump, g_shadow_mode, miss);
         glog(msg);
     }
     if (g_installed && !g_orig_eglSwapBuffers) scan_extra_egl_hooks();
