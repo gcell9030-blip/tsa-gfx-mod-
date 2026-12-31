@@ -322,6 +322,26 @@ static int   g_sh_sun_auto = 1;
 static int   g_ssao_on = 0;
 static float g_ssao_str = 0.65f;
 static float g_ssao_rad = 0.60f;
+static int   g_bloom_on = 1;
+static float g_bloom_str = 0.28f;
+static float g_bloom_thresh = 0.78f;
+static float g_bloom_knee = 0.25f;
+static float g_bloom_tight = 0.40f;
+static int   g_godrays_on = 1;
+static float g_godrays_str = 0.38f;
+static float g_godrays_density = 0.88f;
+static float g_godrays_decay = 0.93f;
+static float g_godrays_weight = 0.14f;
+static int   g_sun_on = 1;
+static float g_sun_str = 0.75f;
+static int   g_refl_on = 1;
+static float g_refl_str = 0.28f;
+static float g_refl_spec = 0.34f;
+static float g_refl_gloss = 0.62f;
+static float g_refl_dist = 220.0f;
+static int   g_refl_ssr = 0;
+static int   g_post_tonemap = 1;
+static float g_post_exposure = 1.03f;
 static int   g_sh_sun_flip = 1;
 static int   g_sh_auto_flip_neg = 0;
 static float g_sun_cfg[3] = { 0.45f, 0.78f, 0.42f };
@@ -680,6 +700,26 @@ static void load_cfg(void) {
         else if (strcmp(k, "ssao_on") == 0) g_ssao_on = atoi(v) != 0;
         else if (strcmp(k, "ssao_strength") == 0) g_ssao_str = strtof(v, NULL);
         else if (strcmp(k, "ssao_radius") == 0) g_ssao_rad = strtof(v, NULL);
+        else if (strcmp(k, "bloom_on") == 0) g_bloom_on = atoi(v) != 0;
+        else if (strcmp(k, "bloom_strength") == 0) g_bloom_str = strtof(v, NULL);
+        else if (strcmp(k, "bloom_threshold") == 0) g_bloom_thresh = strtof(v, NULL);
+        else if (strcmp(k, "bloom_knee") == 0) g_bloom_knee = strtof(v, NULL);
+        else if (strcmp(k, "bloom_tight") == 0) g_bloom_tight = strtof(v, NULL);
+        else if (strcmp(k, "godrays_on") == 0) g_godrays_on = atoi(v) != 0;
+        else if (strcmp(k, "godrays_strength") == 0) g_godrays_str = strtof(v, NULL);
+        else if (strcmp(k, "godrays_density") == 0) g_godrays_density = strtof(v, NULL);
+        else if (strcmp(k, "godrays_decay") == 0) g_godrays_decay = strtof(v, NULL);
+        else if (strcmp(k, "godrays_weight") == 0) g_godrays_weight = strtof(v, NULL);
+        else if (strcmp(k, "sun_on") == 0) g_sun_on = atoi(v) != 0;
+        else if (strcmp(k, "sun_strength") == 0) g_sun_str = strtof(v, NULL);
+        else if (strcmp(k, "refl_on") == 0) g_refl_on = atoi(v) != 0;
+        else if (strcmp(k, "refl_strength") == 0) g_refl_str = strtof(v, NULL);
+        else if (strcmp(k, "refl_spec") == 0) g_refl_spec = strtof(v, NULL);
+        else if (strcmp(k, "refl_gloss") == 0) g_refl_gloss = strtof(v, NULL);
+        else if (strcmp(k, "refl_dist") == 0) g_refl_dist = strtof(v, NULL);
+        else if (strcmp(k, "refl_ssr") == 0) g_refl_ssr = atoi(v) != 0;
+        else if (strcmp(k, "post_tonemap") == 0) g_post_tonemap = atoi(v) != 0;
+        else if (strcmp(k, "post_exposure") == 0) g_post_exposure = strtof(v, NULL);
         else if (strcmp(k, "shadow_force_rgba") == 0) g_sh_force_rgba = atoi(v) != 0;
         else if (strcmp(k, "shadow_sun_auto") == 0) g_sh_sun_auto = atoi(v) != 0;
         else if (strcmp(k, "shadow_sun_flip") == 0) g_sh_sun_flip = atoi(v) != 0;
@@ -719,6 +759,20 @@ static void load_cfg(void) {
     g_sh_normal_off = gf_clamp(g_sh_normal_off, 0.0f, 0.8f);
     g_sh_alpha_cut = gf_clamp(g_sh_alpha_cut, 0.05f, 0.95f);
     g_sh_fade_dist = gf_clamp(g_sh_fade_dist, 20.0f, 1000.0f);
+    g_bloom_str = gf_clamp(g_bloom_str, 0.0f, 1.5f);
+    g_bloom_thresh = gf_clamp(g_bloom_thresh, 0.2f, 1.0f);
+    g_bloom_knee = gf_clamp(g_bloom_knee, 0.05f, 0.6f);
+    g_bloom_tight = gf_clamp(g_bloom_tight, 0.0f, 1.0f);
+    g_godrays_str = gf_clamp(g_godrays_str, 0.0f, 1.5f);
+    g_godrays_density = gf_clamp(g_godrays_density, 0.2f, 1.5f);
+    g_godrays_decay = gf_clamp(g_godrays_decay, 0.75f, 0.99f);
+    g_godrays_weight = gf_clamp(g_godrays_weight, 0.02f, 0.5f);
+    g_sun_str = gf_clamp(g_sun_str, 0.0f, 2.0f);
+    g_refl_str = gf_clamp(g_refl_str, 0.0f, 1.0f);
+    g_refl_spec = gf_clamp(g_refl_spec, 0.0f, 1.5f);
+    g_refl_gloss = gf_clamp(g_refl_gloss, 0.0f, 1.0f);
+    g_refl_dist = gf_clamp(g_refl_dist, 30.0f, 800.0f);
+    g_post_exposure = gf_clamp(g_post_exposure, 0.7f, 1.5f);
     g_fog_start = gf_clamp(g_fog_start, 0.0f, 10000.0f);
     g_fog_end = gf_clamp(g_fog_end, g_fog_start + 1.0f, 20000.0f);
     g_fog_density = gf_clamp(g_fog_density, 0.0f, 1.0f);
@@ -1560,6 +1614,251 @@ static const char *FS_COMP =
     "    gl_FragColor = vec4(clamp(mul, 0.08, 1.0), 1.0);\n"
     "}\n";
 
+static const char *FS_BLOOM_EXT =
+    "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+    "precision highp float;\n"
+    "#else\n"
+    "precision mediump float;\n"
+    "#endif\n"
+    "uniform sampler2D uTex;\n"
+    "uniform vec2 uTexel;\n"
+    "uniform vec4 uParams;\n"
+    "varying vec2 vUV;\n"
+    "void main() {\n"
+    "    vec3 c = texture2D(uTex, vUV + vec2(-uTexel.x, -uTexel.y)).rgb;\n"
+    "    c += texture2D(uTex, vUV + vec2( uTexel.x, -uTexel.y)).rgb;\n"
+    "    c += texture2D(uTex, vUV + vec2(-uTexel.x,  uTexel.y)).rgb;\n"
+    "    c += texture2D(uTex, vUV + vec2( uTexel.x,  uTexel.y)).rgb;\n"
+    "    c *= 0.25;\n"
+    "    float br = max(dot(c, vec3(0.2126, 0.7152, 0.0722)), max(c.r, max(c.g, c.b)) * 0.85);\n"
+    "    float knee = max(uParams.y, 0.001);\n"
+    "    float soft = clamp(br - uParams.x + knee, 0.0, 2.0 * knee);\n"
+    "    soft = (soft * soft) / (4.0 * knee + 1e-4);\n"
+    "    float contrib = max(soft, br - uParams.x) / max(br, 1e-4);\n"
+    "    contrib = min(contrib, uParams.z);\n"
+    "    gl_FragColor = vec4(max(c * contrib, vec3(0.0)), 1.0);\n"
+    "}\n";
+
+static const char *FS_BLUR_KAWASE =
+    "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+    "precision highp float;\n"
+    "#else\n"
+    "precision mediump float;\n"
+    "#endif\n"
+    "uniform sampler2D uTex;\n"
+    "uniform vec2 uOffset;\n"
+    "varying vec2 vUV;\n"
+    "void main() {\n"
+    "    vec3 c = texture2D(uTex, vUV).rgb * 0.25;\n"
+    "    c += texture2D(uTex, vUV + vec2( uOffset.x,  uOffset.y)).rgb * 0.1875;\n"
+    "    c += texture2D(uTex, vUV + vec2(-uOffset.x,  uOffset.y)).rgb * 0.1875;\n"
+    "    c += texture2D(uTex, vUV + vec2( uOffset.x, -uOffset.y)).rgb * 0.1875;\n"
+    "    c += texture2D(uTex, vUV + vec2(-uOffset.x, -uOffset.y)).rgb * 0.1875;\n"
+    "    gl_FragColor = vec4(c, 1.0);\n"
+    "}\n";
+
+static const char *FS_GODRAYS =
+    "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+    "precision highp float;\n"
+    "#else\n"
+    "precision mediump float;\n"
+    "#endif\n"
+    "uniform sampler2D uSceneDepth;\n"
+    "uniform vec4 uOpts;\n"
+    "uniform vec2 uSunUV;\n"
+    "uniform vec4 uGrParams;\n"
+    "varying vec2 vUV;\n"
+    "float readD(vec2 uv) {\n"
+    "    vec4 s = texture2D(uSceneDepth, clamp(uv, vec2(0.001), vec2(0.999)));\n"
+    "    return (uOpts.x > 0.5) ? dot(s.rgb, vec3(1.0, 1.0/255.0, 1.0/65025.0)) : s.r;\n"
+    "}\n"
+    "void main() {\n"
+    "    vec2 diff = vUV - uSunUV;\n"
+    "    float dLen = length(diff);\n"
+    "    if (dLen > 1.8 || uGrParams.w < 0.001) { gl_FragColor = vec4(0.0); return; }\n"
+    "    vec2 dir = (dLen > 0.85) ? (diff * (0.85 / dLen)) : diff;\n"
+    "    vec2 delta = dir * (uGrParams.x / 12.0);\n"
+    "    float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));\n"
+    "    vec2 cur = vUV - delta * ign;\n"
+    "    float decay = 1.0;\n"
+    "    float acc = 0.0;\n"
+    "    for (int i = 0; i < 12; i++) {\n"
+    "        cur -= delta;\n"
+    "        float b = min(min(cur.x, 1.0 - cur.x), min(cur.y, 1.0 - cur.y));\n"
+    "        float inB = smoothstep(0.0, 0.03, b);\n"
+    "        float d = readD(cur);\n"
+    "        float sky = smoothstep(0.99978, 0.99995, d) * inB;\n"
+    "        acc += sky * decay * uGrParams.y;\n"
+    "        decay *= uGrParams.z;\n"
+    "    }\n"
+    "    float rFade = 1.0 - smoothstep(0.15, 1.35, dLen);\n"
+    "    float outV = clamp(acc * rFade * uGrParams.w, 0.0, 1.5);\n"
+    "    gl_FragColor = vec4(vec3(outV), 1.0);\n"
+    "}\n";
+
+static const char *FS_POST =
+    "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+    "precision highp float;\n"
+    "#else\n"
+    "precision mediump float;\n"
+    "#endif\n"
+    "uniform sampler2D uSceneTex;\n"
+    "uniform sampler2D uBloomTight;\n"
+    "uniform sampler2D uBloomWide;\n"
+    "uniform sampler2D uSceneDepth;\n"
+    "uniform sampler2D uGodRays;\n"
+    "uniform vec4 uFxOn;\n"
+    "uniform vec4 uBloomParams;\n"
+    "uniform vec4 uGrTint;\n"
+    "uniform vec3 uSunDirView;\n"
+    "uniform vec4 uSunMisc;\n"
+    "uniform vec4 uProjParams;\n"
+    "uniform vec2 uProjZ;\n"
+    "uniform vec2 uSceneTexel;\n"
+    "uniform vec2 uGrTexel;\n"
+    "uniform vec4 uReflParams;\n"
+    "uniform vec4 uReflFog;\n"
+    "varying vec2 vUV;\n"
+    "float readSceneD(vec2 uv) {\n"
+    "    vec4 s = texture2D(uSceneDepth, clamp(uv, vec2(0.001), vec2(0.999)));\n"
+    "    return (uSunMisc.z > 0.5) ? dot(s.rgb, vec3(1.0, 1.0/255.0, 1.0/65025.0)) : s.r;\n"
+    "}\n"
+    "vec3 reconViewPos(vec2 uv, float d) {\n"
+    "    float z_ndc = d * 2.0 - 1.0;\n"
+    "    float z_view = -uProjZ.y / min(z_ndc + uProjZ.x, -1e-5);\n"
+    "    float z_dist = max(-z_view, 0.01);\n"
+    "    vec2 ndc = uv * 2.0 - 1.0;\n"
+    "    vec3 ray = vec3((ndc.x + uProjParams.z) / uProjParams.x,\n"
+    "                    (ndc.y + uProjParams.w) / uProjParams.y, -1.0);\n"
+    "    return ray * z_dist;\n"
+    "}\n"
+    "vec2 projViewToUV(vec3 pv) {\n"
+    "    float w = max(-pv.z, 0.05);\n"
+    "    vec2 ndc = vec2((uProjParams.x * pv.x + uProjParams.z * pv.z) / w,\n"
+    "                    (uProjParams.y * pv.y + uProjParams.w * pv.z) / w);\n"
+    "    return ndc * 0.5 + 0.5;\n"
+    "}\n"
+    "void main() {\n"
+    "    vec3 col = texture2D(uSceneTex, vUV).rgb;\n"
+    "    bool hasD = (uSunMisc.z > -0.5);\n"
+    "    float d = hasD ? readSceneD(vUV) : 1.0;\n"
+    "    float skyMask = hasD ? smoothstep(0.99978, 0.99995, d) : 0.0;\n"
+    "    vec2 ndc = vUV * 2.0 - 1.0;\n"
+    "    vec3 viewRay = normalize(vec3((ndc.x + uProjParams.z) / max(uProjParams.x, 0.01),\n"
+    "                                  (ndc.y + uProjParams.w) / max(uProjParams.y, 0.01), -1.0));\n"
+    "    float cosT = max(dot(viewRay, uSunDirView), 0.0);\n"
+    "    if (uFxOn.w > 0.5 && hasD && d < 0.99985) {\n"
+    "        vec3 pV = reconViewPos(vUV, d);\n"
+    "        float dist = length(pV);\n"
+    "        if (dist < uReflFog.w) {\n"
+    "            float dL = readSceneD(vUV - vec2(uSceneTexel.x, 0.0));\n"
+    "            float dR = readSceneD(vUV + vec2(uSceneTexel.x, 0.0));\n"
+    "            float dD = readSceneD(vUV - vec2(0.0, uSceneTexel.y));\n"
+    "            float dU = readSceneD(vUV + vec2(0.0, uSceneTexel.y));\n"
+    "            vec3 pL = reconViewPos(vUV - vec2(uSceneTexel.x, 0.0), dL);\n"
+    "            vec3 pR = reconViewPos(vUV + vec2(uSceneTexel.x, 0.0), dR);\n"
+    "            vec3 pD = reconViewPos(vUV - vec2(0.0, uSceneTexel.y), dD);\n"
+    "            vec3 pU = reconViewPos(vUV + vec2(0.0, uSceneTexel.y), dU);\n"
+    "            vec3 dx = (abs(pR.z - pV.z) < abs(pV.z - pL.z)) ? (pR - pV) : (pV - pL);\n"
+    "            vec3 dy = (abs(pU.z - pV.z) < abs(pV.z - pD.z)) ? (pU - pV) : (pV - pD);\n"
+    "            float maxJump = max(max(length(dx), length(dy)), 0.001);\n"
+    "            vec3 nRaw = cross(dx, dy);\n"
+    "            float nLen = length(nRaw);\n"
+    "            vec3 nV = (nLen > 1e-6) ? (nRaw / nLen) : vec3(0.0, 0.0, 1.0);\n"
+    "            vec3 V = -viewRay;\n"
+    "            float NdotV = max(dot(nV, V), 0.0);\n"
+    "            float edgeSmooth = 1.0 - smoothstep(0.25, 0.90, maxJump / max(dist * 0.03, 0.12));\n"
+    "            float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));\n"
+    "            float greenDom = col.g - max(col.r, col.b);\n"
+    "            float vegMask = smoothstep(0.005, 0.075, greenDom);\n"
+    "            float sat = max(col.r, max(col.g, col.b)) - min(col.r, min(col.g, col.b));\n"
+    "            float neutralMask = 1.0 - smoothstep(0.10, 0.35, sat);\n"
+    "            float glassHint = smoothstep(0.28, 0.06, lum) * neutralMask * smoothstep(0.015, 0.04, lum + 0.02);\n"
+    "            float matMask = (1.0 - vegMask * 0.92) * clamp(0.50 + 0.45 * neutralMask + 0.50 * glassHint, 0.0, 1.35);\n"
+    "            float whiteSafe = 1.0 - smoothstep(0.82, 1.0, lum) * 0.65;\n"
+    "            float rFade = (1.0 - smoothstep(uReflFog.w * 0.55, uReflFog.w, dist)) * edgeSmooth;\n"
+    "            float fres = mix(0.04, 1.0, pow(max(1.0 - NdotV, 1e-4), 4.0));\n"
+    "            vec3 R = reflect(-V, nV);\n"
+    "            vec3 horizon = uReflFog.rgb * 1.12;\n"
+    "            vec3 zenith = mix(uReflFog.rgb, vec3(0.26, 0.50, 0.88), 0.72);\n"
+    "            vec3 gndBounce = vec3(0.14, 0.16, 0.13);\n"
+    "            vec3 skyCol = (R.y >= 0.0) ? mix(horizon, zenith, clamp(R.y * 1.25, 0.0, 1.0))\n"
+    "                                       : mix(horizon * 0.70, gndBounce, clamp(-R.y * 2.2, 0.0, 1.0));\n"
+    "            float rSun = pow(max(dot(R, uSunDirView), 1e-4), 8.0);\n"
+    "            vec3 reflCol = skyCol + uGrTint.rgb * (rSun * 0.42);\n"
+    "            if (uReflParams.w > 0.5 && matMask > 0.35 && fres > 0.16 && dist < 90.0) {\n"
+    "                float ssrHit = 0.0;\n"
+    "                vec2 ssrUV = vec2(0.0);\n"
+    "                float stepT = 0.8;\n"
+    "                for (int i = 0; i < 6; i++) {\n"
+    "                    vec3 rp = pV + R * stepT;\n"
+    "                    if (rp.z < -0.2) {\n"
+    "                        vec2 ruv = projViewToUV(rp);\n"
+    "                        if (ruv.x > 0.01 && ruv.x < 0.99 && ruv.y > 0.01 && ruv.y < 0.99) {\n"
+    "                            float rd = readSceneD(ruv);\n"
+    "                            if (rd < 0.9995) {\n"
+    "                                float hitZ = reconViewPos(ruv, rd).z;\n"
+    "                                float dz = rp.z - hitZ;\n"
+    "                                float thk = max(0.35, stepT * 0.25);\n"
+    "                                if (ssrHit < 0.5 && dz < 0.0 && dz > -thk) {\n"
+    "                                    ssrHit = 1.0;\n"
+    "                                    ssrUV = ruv;\n"
+    "                                }\n"
+    "                            }\n"
+    "                        }\n"
+    "                    }\n"
+    "                    stepT *= 1.65;\n"
+    "                }\n"
+    "                if (ssrHit > 0.5) {\n"
+    "                    float sFade = smoothstep(0.01, 0.12, min(min(ssrUV.x, 1.0 - ssrUV.x), min(ssrUV.y, 1.0 - ssrUV.y)));\n"
+    "                    reflCol = mix(reflCol, texture2D(uSceneTex, ssrUV).rgb, sFade * 0.72);\n"
+    "                }\n"
+    "            }\n"
+    "            float rMix = clamp(fres * uReflParams.x * matMask * whiteSafe * rFade, 0.0, 0.55);\n"
+    "            col = mix(col, reflCol, rMix);\n"
+    "            vec3 hSum = uSunDirView + V;\n"
+    "            float hLen = length(hSum);\n"
+    "            vec3 H = (hLen > 1e-5) ? (hSum / hLen) : V;\n"
+    "            float specPow = mix(24.0, 160.0, clamp(uReflParams.z, 0.0, 1.0));\n"
+    "            float ndotl = smoothstep(-0.02, 0.25, dot(nV, uSunDirView));\n"
+    "            float spec = pow(max(dot(nV, H), 1e-4), specPow) * ndotl;\n"
+    "            col += uGrTint.rgb * (spec * uReflParams.y * matMask * (0.35 + 0.65 * neutralMask) * rFade);\n"
+    "        }\n"
+    "    }\n"
+    "    if (uFxOn.z > 0.5 && hasD && uSunMisc.y > 0.001) {\n"
+    "        float sunDisc = smoothstep(0.9990, 0.99965, cosT);\n"
+    "        float corona = pow(max(cosT, 1e-4), 80.0) * 0.50;\n"
+    "        float mie = pow(max(cosT, 1e-4), 9.0) * 0.22;\n"
+    "        col += uGrTint.rgb * ((sunDisc * 1.40 + corona) * skyMask + mie * mix(0.28, 1.0, skyMask)) * uSunMisc.x * uSunMisc.y;\n"
+    "    }\n"
+    "    if (uFxOn.y > 0.5 && hasD && uSunMisc.y > 0.001) {\n"
+    "        vec2 go = uGrTexel * 0.75;\n"
+    "        float gr = texture2D(uGodRays, vUV + vec2( go.x,  go.y)).r;\n"
+    "        gr += texture2D(uGodRays, vUV + vec2(-go.x,  go.y)).r;\n"
+    "        gr += texture2D(uGodRays, vUV + vec2( go.x, -go.y)).r;\n"
+    "        gr += texture2D(uGodRays, vUV + vec2(-go.x, -go.y)).r;\n"
+    "        gr *= 0.25;\n"
+    "        float dirW = 0.25 + 0.75 * pow(max(cosT, 1e-4), 2.5);\n"
+    "        col += uGrTint.rgb * (gr * uGrTint.a * dirW * mix(1.0, 0.35, skyMask));\n"
+    "    }\n"
+    "    if (uFxOn.x > 0.5) {\n"
+    "        vec3 bTight = texture2D(uBloomTight, vUV).rgb;\n"
+    "        vec3 bWide  = texture2D(uBloomWide, vUV).rgb;\n"
+    "        col += (bTight * uBloomParams.y + bWide * uBloomParams.z) * uBloomParams.x;\n"
+    "    }\n"
+    "    if (uBloomParams.w > 0.5) {\n"
+    "        col *= uSunMisc.w;\n"
+    "        float m = max(col.r, max(col.g, col.b));\n"
+    "        if (m > 0.85) {\n"
+    "            float ex = m - 0.85;\n"
+    "            float nm = 0.85 + (0.15 * ex) / (ex + 0.15);\n"
+    "            col *= (nm / max(m, 1e-4));\n"
+    "            col = mix(col, vec3(nm), smoothstep(1.05, 2.20, m) * 0.45);\n"
+    "        }\n"
+    "    }\n"
+    "    gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);\n"
+    "}\n";
+
 /* ---------- Internal GL resources ---------- */
 
 struct DepthRT {
@@ -1847,12 +2146,25 @@ static int ensure_3d_rt(int w, int h) {
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     glGenRenderbuffers(1, &g_rt_3d.rbo);
     glBindRenderbuffer(GL_RENDERBUFFER, g_rt_3d.rbo);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h);
+    const char *exts3d = (const char *)glGetString(GL_EXTENSIONS);
+    int tried24 = 0;
+    if (exts3d && strstr(exts3d, "GL_OES_depth24")) {
+        glRenderbufferStorage(GL_RENDERBUFFER, 0x81A6, w, h);
+        tried24 = 1;
+    } else {
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h);
+    }
     glGenFramebuffers(1, &g_rt_3d.fbo);
     C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, g_rt_3d.fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_rt_3d.tex, 0);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g_rt_3d.rbo);
     GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    if (st != GL_FRAMEBUFFER_COMPLETE && tried24) {
+        glBindRenderbuffer(GL_RENDERBUFFER, g_rt_3d.rbo);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g_rt_3d.rbo);
+        st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    }
     C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, (GLuint)pfbo);
     glBindTexture(GL_TEXTURE_2D, (GLuint)ptex);
     glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)prbo);
@@ -1868,6 +2180,143 @@ static int ensure_3d_rt(int w, int h) {
     g_rt_3d.w = w; g_rt_3d.h = h;
     char om[96]; snprintf(om, sizeof(om), "v3-r3d alloc %dx%d pct=%d", w, h, g_res_scale); glog(om);
     return 1;
+}
+
+struct PostRT { GLuint fbo, tex; int w, h; };
+static struct PostRT g_rt_b0 = {0, 0, 0, 0};
+static struct PostRT g_rt_b1 = {0, 0, 0, 0};
+static struct PostRT g_rt_b2 = {0, 0, 0, 0};
+static struct PostRT g_rt_gr = {0, 0, 0, 0};
+
+static GLuint g_prog_bext = 0, g_prog_blur = 0, g_prog_gr = 0, g_prog_post = 0;
+static GLint  g_loc_be_tex = -1, g_loc_be_texel = -1, g_loc_be_par = -1;
+static GLint  g_loc_bl_tex = -1, g_loc_bl_off = -1;
+static GLint  g_loc_gr_depth = -1, g_loc_gr_opts = -1, g_loc_gr_sunuv = -1, g_loc_gr_par = -1;
+static GLint  g_loc_p_sc = -1, g_loc_p_bt = -1, g_loc_p_bw = -1, g_loc_p_sd = -1, g_loc_p_gr = -1;
+static GLint  g_loc_p_fx = -1, g_loc_p_bpar = -1, g_loc_p_grt = -1, g_loc_p_sund = -1, g_loc_p_sunm = -1;
+static GLint  g_loc_p_proj = -1, g_loc_p_projz = -1, g_loc_p_sctex = -1, g_loc_p_grtex = -1;
+static GLint  g_loc_p_rpar = -1, g_loc_p_rfog = -1;
+
+static uint32_t g_post_frame = 0;
+static struct FrustumP g_post_frustum;
+static float g_post_sun_v[3] = { 0.45f, 0.78f, 0.42f };
+static float g_post_sun_raw_z = 0.65f;
+static int   g_post_sc_rgb = 1;
+
+static inline int need_post_fx(void) {
+    return g_cfg_enabled && (g_bloom_on || g_godrays_on || g_sun_on || g_refl_on);
+}
+
+static inline int need_post_depth(void) {
+    return g_cfg_enabled && (g_godrays_on || g_sun_on || g_refl_on);
+}
+
+static inline float post_smoothstep(float e0, float e1, float x) {
+    float t = gf_clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+static void compute_sun_screen(const struct FrustumP *p, const float sun_v[3],
+                               float out_uv[2], float *out_fwd, float *out_vis) {
+    float fwd = -sun_v[2];
+    float w_safe = (gf_abs(fwd) < 0.12f) ? 0.12f : gf_abs(fwd);
+    float cx_clip = p->fx * sun_v[0] + p->cx * sun_v[2];
+    float cy_clip = p->fy * sun_v[1] + p->cy * sun_v[2];
+    out_uv[0] = (cx_clip / w_safe) * 0.5f + 0.5f;
+    out_uv[1] = (cy_clip / w_safe) * 0.5f + 0.5f;
+    *out_fwd = fwd;
+    float s_fwd = post_smoothstep(0.02f, 0.25f, fwd);
+    float edge = gf_max(gf_abs(out_uv[0] - 0.5f), gf_abs(out_uv[1] - 0.5f));
+    float s_off = 1.0f - post_smoothstep(0.70f, 2.35f, edge);
+    *out_vis = s_fwd * s_off;
+}
+
+static int ensure_post_rt(struct PostRT *rt, int w, int h) {
+    if (w < 16) w = 16;
+    if (h < 16) h = 16;
+    if (w > g_max_tex_size) w = g_max_tex_size;
+    if (h > g_max_tex_size) h = g_max_tex_size;
+    if (rt->fbo && rt->w == w && rt->h == h) return 1;
+    if (rt->fbo) { glDeleteFramebuffers(1, &rt->fbo); rt->fbo = 0; }
+    if (rt->tex) { glDeleteTextures(1, &rt->tex); rt->tex = 0; }
+    glGenTextures(1, &rt->tex);
+    glBindTexture(GL_TEXTURE_2D, rt->tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glGenFramebuffers(1, &rt->fbo);
+    C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, rt->fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rt->tex, 0);
+    GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    if (st != GL_FRAMEBUFFER_COMPLETE) {
+        if (rt->fbo) { glDeleteFramebuffers(1, &rt->fbo); rt->fbo = 0; }
+        if (rt->tex) { glDeleteTextures(1, &rt->tex); rt->tex = 0; }
+        rt->w = rt->h = 0;
+        return 0;
+    }
+    rt->w = w; rt->h = h;
+    return 1;
+}
+
+static int ensure_post_progs(void) {
+    (void)ensure_internal_base();
+    if (!g_quad_vbo) return 0;
+    if (!g_prog_bext) {
+        g_prog_bext = link_internal_prog(VS_COMP, FS_BLOOM_EXT, "aPos", NULL, "bloom_ext");
+        if (g_prog_bext) {
+            g_loc_be_tex   = glGetUniformLocation(g_prog_bext, "uTex");
+            g_loc_be_texel = glGetUniformLocation(g_prog_bext, "uTexel");
+            g_loc_be_par   = glGetUniformLocation(g_prog_bext, "uParams");
+        }
+    }
+    if (!g_prog_blur) {
+        g_prog_blur = link_internal_prog(VS_COMP, FS_BLUR_KAWASE, "aPos", NULL, "bloom_blur");
+        if (g_prog_blur) {
+            g_loc_bl_tex = glGetUniformLocation(g_prog_blur, "uTex");
+            g_loc_bl_off = glGetUniformLocation(g_prog_blur, "uOffset");
+        }
+    }
+    if (!g_prog_gr) {
+        g_prog_gr = link_internal_prog(VS_COMP, FS_GODRAYS, "aPos", NULL, "godrays");
+        if (g_prog_gr) {
+            g_loc_gr_depth = glGetUniformLocation(g_prog_gr, "uSceneDepth");
+            g_loc_gr_opts  = glGetUniformLocation(g_prog_gr, "uOpts");
+            g_loc_gr_sunuv = glGetUniformLocation(g_prog_gr, "uSunUV");
+            g_loc_gr_par   = glGetUniformLocation(g_prog_gr, "uGrParams");
+        }
+    }
+    if (!g_prog_post) {
+        g_prog_post = link_internal_prog(VS_COMP, FS_POST, "aPos", NULL, "post_fx");
+        if (g_prog_post) {
+            g_loc_p_sc    = glGetUniformLocation(g_prog_post, "uSceneTex");
+            g_loc_p_bt    = glGetUniformLocation(g_prog_post, "uBloomTight");
+            g_loc_p_bw    = glGetUniformLocation(g_prog_post, "uBloomWide");
+            g_loc_p_sd    = glGetUniformLocation(g_prog_post, "uSceneDepth");
+            g_loc_p_gr    = glGetUniformLocation(g_prog_post, "uGodRays");
+            g_loc_p_fx    = glGetUniformLocation(g_prog_post, "uFxOn");
+            g_loc_p_bpar  = glGetUniformLocation(g_prog_post, "uBloomParams");
+            g_loc_p_grt   = glGetUniformLocation(g_prog_post, "uGrTint");
+            g_loc_p_sund  = glGetUniformLocation(g_prog_post, "uSunDirView");
+            g_loc_p_sunm  = glGetUniformLocation(g_prog_post, "uSunMisc");
+            g_loc_p_proj  = glGetUniformLocation(g_prog_post, "uProjParams");
+            g_loc_p_projz = glGetUniformLocation(g_prog_post, "uProjZ");
+            g_loc_p_sctex = glGetUniformLocation(g_prog_post, "uSceneTexel");
+            g_loc_p_grtex = glGetUniformLocation(g_prog_post, "uGrTexel");
+            g_loc_p_rpar  = glGetUniformLocation(g_prog_post, "uReflParams");
+            g_loc_p_rfog  = glGetUniformLocation(g_prog_post, "uReflFog");
+        }
+    }
+    return g_prog_post != 0;
+}
+
+static void draw_post_quad(void) {
+    for (int i = 1; i < MAX_SAVED_AT; i++) glDisableVertexAttribArray((GLuint)i);
+    glBindBuffer(GL_ARRAY_BUFFER, g_quad_vbo);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, (const void *)0);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
 struct SavedGL {
@@ -2113,7 +2562,9 @@ static void build_light_vp(const float sun_v[3], float range, float depth, float
 }
 
 static void run_deferred_shadow_composite(const char *trigger_name) {
-    if (!g_cfg_enabled || g_shadow_mode <= 0 || g_in_pass || g_frame_composited) return;
+    int want_shadow = (g_shadow_mode > 0);
+    int want_depth_post = need_post_depth();
+    if (!g_cfg_enabled || (!want_shadow && !want_depth_post) || g_in_pass || g_frame_composited) return;
     if (g_rec_cnt < 3 || g_world_draws < 3) return;
 
     GLint vp_x = (g_scene_vp_valid && g_scene_vp[2] >= 400) ? g_scene_vp[0] : g_vp_x;
@@ -2136,38 +2587,56 @@ static void run_deferred_shadow_composite(const char *trigger_name) {
     int fvotes = consensus_frustum(&frustum);
     if (fvotes < 2) goto done;
 
-    if (!ensure_internal_base()) goto done;
+    (void)ensure_internal_base();
+    if (want_shadow && !g_prog_comp) goto done;
 
-    int sc_w = (g_rt_3d_active && sv.fbo == (GLint)g_rt_3d.fbo) ? g_rt_3d.w : (vp_w / g_scene_depth_scale);
-    int sc_h = (g_rt_3d_active && sv.fbo == (GLint)g_rt_3d.fbo) ? g_rt_3d.h : (vp_h / g_scene_depth_scale);
+    int sc_w = vp_w / g_scene_depth_scale;
+    int sc_h = vp_h / g_scene_depth_scale;
+    if (g_rt_3d_active && sv.fbo == (GLint)g_rt_3d.fbo) {
+        if (g_rt_3d.w < sc_w) sc_w = g_rt_3d.w;
+        if (g_rt_3d.h < sc_h) sc_h = g_rt_3d.h;
+    }
     if (!ensure_depth_rt(&g_rt_scene, sc_w, sc_h, DFMT_NONE)) goto done;
+    int sc_is_rgb = (g_rt_scene.fmt == DFMT_RGB24);
+    struct DepthProgs *dp_sc = sc_is_rgb ? &g_dp_rgb : &g_dp_hw;
+    if (!ensure_depth_progs(dp_sc, sc_is_rgb)) goto done;
+
+    float sun_v[3], sun_raw[3];
+    const char *sun_src = resolve_sun_view(&frustum, sun_v, sun_raw);
+
+    float p_mat[16];
+    build_persp_from_frustum(&frustum, p_mat);
+
+    /* Pass 1: Same-frame Scene Depth */
+    draw_depth_list(&g_rt_scene, dp_sc, p_mat, &frustum, 0);
+
+    g_post_frame = g_frame_no;
+    g_post_frustum = frustum;
+    memcpy(g_post_sun_v, sun_v, sizeof(g_post_sun_v));
+    g_post_sun_raw_z = sun_raw[2];
+    g_post_sc_rgb = sc_is_rgb;
+
+    if (!want_shadow) {
+        g_frame_composited = 1;
+        goto done;
+    }
+
     if (!ensure_depth_rt(&g_rt_sh_near, g_sh_size, g_sh_size, DFMT_NONE)) goto done;
     int use_far = g_sh_far_on;
     if (use_far && !ensure_depth_rt(&g_rt_sh_far, g_sh_far_size, g_sh_far_size, g_rt_sh_near.fmt)) {
         use_far = 0;
     }
-
-    int sc_is_rgb = (g_rt_scene.fmt == DFMT_RGB24);
     int sh_is_rgb = (g_rt_sh_near.fmt == DFMT_RGB24);
-    struct DepthProgs *dp_sc = sc_is_rgb ? &g_dp_rgb : &g_dp_hw;
     struct DepthProgs *dp_sh = sh_is_rgb ? &g_dp_rgb : &g_dp_hw;
-    if (!ensure_depth_progs(dp_sc, sc_is_rgb)) goto done;
     if (!ensure_depth_progs(dp_sh, sh_is_rgb)) goto done;
 
-    float sun_v[3], sun_raw[3];
-    const char *sun_src = resolve_sun_view(&frustum, sun_v, sun_raw);
-
-    float p_mat[16], l_near_vp[16], l_far_vp[16];
-    build_persp_from_frustum(&frustum, p_mat);
+    float l_near_vp[16], l_far_vp[16];
     build_light_vp(sun_v, g_sh_range, g_sh_depth, g_sh_focus, l_near_vp);
     if (use_far) {
         build_light_vp(sun_v, g_sh_far_range, g_sh_far_depth, g_sh_far_focus, l_far_vp);
     } else {
         mat4_identity(l_far_vp);
     }
-
-    /* Pass 1: Same-frame Scene Depth */
-    draw_depth_list(&g_rt_scene, dp_sc, p_mat, &frustum, 0);
 
     /* Pass 2: Same-frame Light Shadow Map(s) */
     draw_depth_list(&g_rt_sh_near, dp_sh, l_near_vp, &frustum, 1);
@@ -2280,11 +2749,16 @@ static void resolve_3d_fbo(const char *tag) {
     int fh = g_rt_3d_full_h > 0 ? g_rt_3d_full_h : g_vp_h;
     int rw = g_rt_3d.w, rh = g_rt_3d.h;
     g_in_pass = 1;
+    double pt0 = now_ms();
+    int do_bloom = 0, do_gr = 0, do_sun = 0, do_refl = 0;
+    float sun_uv[2] = { 0.5f, 0.5f }, sun_fwd = 0.0f, sun_vis = 0.0f;
     struct SavedGL sv;
     save_gl_state(&sv);
-    C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, 0);
-    if (g_sys_Viewport) g_sys_Viewport(0, 0, fw, fh);
-    else C_ORIG(Viewport, 0, 0, fw, fh);
+    GLint prev_tex4 = 0;
+    glActiveTexture(GL_TEXTURE4);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex4);
+    glActiveTexture((GLenum)sv.act_tex);
+
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_BLEND);
     glDisable(GL_DEPTH_TEST);
@@ -2292,7 +2766,134 @@ static void resolve_3d_fbo(const char *tag) {
     glDisable(GL_CULL_FACE);
     glDisable(GL_POLYGON_OFFSET_FILL);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    if (ensure_blit3d_prog()) {
+
+    int do_post = need_post_fx() && ensure_post_progs();
+    if (do_post) {
+        int has_depth = (g_post_frame == g_frame_no && g_rt_scene.tex != 0 && g_post_frustum.valid);
+        do_bloom = g_bloom_on && g_bloom_str > 0.002f && g_prog_bext && g_prog_blur;
+        do_gr    = g_godrays_on && g_godrays_str > 0.002f && has_depth && g_prog_gr;
+        do_sun   = g_sun_on && g_sun_str > 0.002f && has_depth;
+        do_refl  = g_refl_on && (g_refl_str > 0.002f || g_refl_spec > 0.002f) && has_depth;
+
+        if (has_depth) compute_sun_screen(&g_post_frustum, g_post_sun_v, sun_uv, &sun_fwd, &sun_vis);
+        if (sun_vis <= 0.001f) { do_gr = 0; do_sun = 0; }
+
+        float elev = gf_clamp(gf_abs(g_post_sun_raw_z), 0.0f, 1.0f);
+        float warm = 1.0f - post_smoothstep(0.12f, 0.60f, elev);
+        float sr = 1.00f;
+        float sg = 0.95f - 0.18f * warm;
+        float sb = 0.86f - 0.30f * warm;
+
+        if (do_bloom) {
+            int bw0 = rw / 4; if (bw0 < 32) bw0 = 32;
+            int bh0 = rh / 4; if (bh0 < 32) bh0 = 32;
+            int bw1 = rw / 8; if (bw1 < 16) bw1 = 16;
+            int bh1 = rh / 8; if (bh1 < 16) bh1 = 16;
+            if (ensure_post_rt(&g_rt_b0, bw0, bh0) &&
+                ensure_post_rt(&g_rt_b1, bw1, bh1) &&
+                ensure_post_rt(&g_rt_b2, bw1, bh1)) {
+                C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, g_rt_b0.fbo);
+                if (g_sys_Viewport) g_sys_Viewport(0, 0, g_rt_b0.w, g_rt_b0.h);
+                else C_ORIG(Viewport, 0, 0, g_rt_b0.w, g_rt_b0.h);
+                glUseProgram(g_prog_bext);
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, g_rt_3d.tex);
+                glUniform1i(g_loc_be_tex, 0);
+                glUniform2f(g_loc_be_texel, 1.0f / (float)rw, 1.0f / (float)rh);
+                glUniform4f(g_loc_be_par, g_bloom_thresh, g_bloom_knee, 1.35f, 0.0f);
+                draw_post_quad();
+
+                C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, g_rt_b1.fbo);
+                if (g_sys_Viewport) g_sys_Viewport(0, 0, g_rt_b1.w, g_rt_b1.h);
+                else C_ORIG(Viewport, 0, 0, g_rt_b1.w, g_rt_b1.h);
+                glUseProgram(g_prog_blur);
+                glBindTexture(GL_TEXTURE_2D, g_rt_b0.tex);
+                glUniform1i(g_loc_bl_tex, 0);
+                glUniform2f(g_loc_bl_off, 1.5f / (float)g_rt_b0.w, 1.5f / (float)g_rt_b0.h);
+                draw_post_quad();
+
+                C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, g_rt_b2.fbo);
+                glBindTexture(GL_TEXTURE_2D, g_rt_b1.tex);
+                glUniform2f(g_loc_bl_off, 1.5f / (float)g_rt_b1.w, 1.5f / (float)g_rt_b1.h);
+                draw_post_quad();
+
+                C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, g_rt_b1.fbo);
+                glBindTexture(GL_TEXTURE_2D, g_rt_b2.tex);
+                glUniform2f(g_loc_bl_off, 2.5f / (float)g_rt_b2.w, 2.5f / (float)g_rt_b2.h);
+                draw_post_quad();
+            } else {
+                do_bloom = 0;
+            }
+        }
+
+        if (do_gr) {
+            int gw = rw / 2; if (gw < 64) gw = 64;
+            int gh = rh / 2; if (gh < 64) gh = 64;
+            if (ensure_post_rt(&g_rt_gr, gw, gh)) {
+                C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, g_rt_gr.fbo);
+                if (g_sys_Viewport) g_sys_Viewport(0, 0, g_rt_gr.w, g_rt_gr.h);
+                else C_ORIG(Viewport, 0, 0, g_rt_gr.w, g_rt_gr.h);
+                glUseProgram(g_prog_gr);
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, g_rt_scene.tex);
+                glUniform1i(g_loc_gr_depth, 0);
+                glUniform4f(g_loc_gr_opts, g_post_sc_rgb ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+                glUniform2f(g_loc_gr_sunuv, sun_uv[0], sun_uv[1]);
+                glUniform4f(g_loc_gr_par, g_godrays_density, g_godrays_weight, g_godrays_decay, sun_vis);
+                draw_post_quad();
+            } else {
+                do_gr = 0;
+            }
+        }
+
+        C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, 0);
+        if (g_sys_Viewport) g_sys_Viewport(0, 0, fw, fh);
+        else C_ORIG(Viewport, 0, 0, fw, fh);
+        glUseProgram(g_prog_post);
+        glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g_rt_3d.tex);
+        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, do_bloom ? g_rt_b0.tex : g_rt_3d.tex);
+        glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, do_bloom ? g_rt_b1.tex : g_rt_3d.tex);
+        glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, has_depth ? g_rt_scene.tex : g_rt_3d.tex);
+        glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, do_gr ? g_rt_gr.tex : g_rt_3d.tex);
+
+        glUniform1i(g_loc_p_sc, 0);
+        glUniform1i(g_loc_p_bt, 1);
+        glUniform1i(g_loc_p_bw, 2);
+        glUniform1i(g_loc_p_sd, 3);
+        glUniform1i(g_loc_p_gr, 4);
+        glUniform4f(g_loc_p_fx, do_bloom ? 1.0f : 0.0f, do_gr ? 1.0f : 0.0f,
+                    do_sun ? 1.0f : 0.0f, do_refl ? 1.0f : 0.0f);
+        float tw = gf_clamp(g_bloom_tight, 0.0f, 1.0f);
+        glUniform4f(g_loc_p_bpar, g_bloom_str, tw, 1.0f - tw, g_post_tonemap ? 1.0f : 0.0f);
+        glUniform4f(g_loc_p_grt, sr, sg, sb, g_godrays_str);
+        glUniform3f(g_loc_p_sund, g_post_sun_v[0], g_post_sun_v[1], g_post_sun_v[2]);
+        glUniform4f(g_loc_p_sunm, g_sun_str, sun_vis,
+                    has_depth ? (g_post_sc_rgb ? 1.0f : 0.0f) : -1.0f,
+                    g_post_exposure);
+        if (has_depth) {
+            glUniform4f(g_loc_p_proj, g_post_frustum.fx, g_post_frustum.fy,
+                        g_post_frustum.cx, g_post_frustum.cy);
+            glUniform2f(g_loc_p_projz, g_post_frustum.p22, g_post_frustum.p23);
+            glUniform2f(g_loc_p_sctex, 1.0f / (float)g_rt_scene.w, 1.0f / (float)g_rt_scene.h);
+        } else {
+            glUniform4f(g_loc_p_proj, 1.0f, 1.0f, 0.0f, 0.0f);
+            glUniform2f(g_loc_p_projz, -1.0f, -1.0f);
+            glUniform2f(g_loc_p_sctex, 1.0f / (float)rw, 1.0f / (float)rh);
+        }
+        glUniform2f(g_loc_p_grtex,
+                    do_gr ? (1.0f / (float)g_rt_gr.w) : 0.0f,
+                    do_gr ? (1.0f / (float)g_rt_gr.h) : 0.0f);
+        glUniform4f(g_loc_p_rpar, g_refl_str, g_refl_spec, g_refl_gloss, g_refl_ssr ? 1.0f : 0.0f);
+        float hr = g_fog_on ? g_fog_r : 0.68f;
+        float hg = g_fog_on ? g_fog_g : 0.77f;
+        float hb = g_fog_on ? g_fog_b : 0.88f;
+        glUniform4f(g_loc_p_rfog, hr, hg, hb,
+                    g_fog_on ? gf_min(g_refl_dist, g_fog_end) : g_refl_dist);
+        draw_post_quad();
+    } else if (ensure_blit3d_prog()) {
+        C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, 0);
+        if (g_sys_Viewport) g_sys_Viewport(0, 0, fw, fh);
+        else C_ORIG(Viewport, 0, 0, fw, fh);
         static const float q[8] = { -1.f, -1.f, 1.f, -1.f, -1.f, 1.f, 1.f, 1.f };
         glUseProgram(g_prog_blit3d);
         glActiveTexture(GL_TEXTURE0);
@@ -2305,6 +2906,10 @@ static void resolve_3d_fbo(const char *tag) {
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
     restore_gl_state(&sv);
+    glActiveTexture(GL_TEXTURE4);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex4);
+    glActiveTexture((GLenum)sv.act_tex);
+
     C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, 0);
     if (g_sys_Viewport) g_sys_Viewport(0, 0, fw, fh);
     else C_ORIG(Viewport, 0, 0, fw, fh);
@@ -2319,7 +2924,11 @@ static void resolve_3d_fbo(const char *tag) {
     g_game_cur_fbo = 0;
     g_in_pass = 0;
     if (g_frame_no == 5 || g_frame_no == 30 || (g_frame_no % 180) == 0) {
-        char bm[96]; snprintf(bm, sizeof(bm), "v3-r3d blit tag=%s %dx%d->%dx%d", tag, rw, rh, fw, fh); glog(bm);
+        char bm[224];
+        snprintf(bm, sizeof(bm),
+                 "v3-r3d blit tag=%s %dx%d->%dx%d post=%.2fms bl=%d gr=%d sun=%d refl=%d suv=(%.2f,%.2f) vis=%.2f",
+                 tag, rw, rh, fw, fh, now_ms() - pt0, do_bloom, do_gr, do_sun, do_refl, sun_uv[0], sun_uv[1], sun_vis);
+        glog(bm);
     }
 }
 
@@ -2498,19 +3107,19 @@ static void record_draw(int is_indexed, GLenum mode, GLsizei count,
         struct ProgRec *upr = prog_slot(g_cur_prog, 0);
         if (upr && upr->linked) {
             if (upr->role == ROLE_IGNORE || upr->is_ui) {
-                if (g_cfg_enabled && g_shadow_mode > 0 && !g_frame_composited && g_world_draws >= 3)
+                if (g_cfg_enabled && (g_shadow_mode > 0 || need_post_depth()) && !g_frame_composited && g_world_draws >= 3)
                     run_deferred_shadow_composite("ui");
                 resolve_3d_fbo("ui");
                 return;
             }
             if (upr->role != ROLE_SKY) g_3d_draws_est++;
         }
-    } else if (!g_in_pass && g_cur_prog && count > 0 && g_res_scale < 100) {
+    } else if (!g_in_pass && g_cur_prog && count > 0 && (g_res_scale < 100 || need_post_fx())) {
         struct ProgRec *upr = prog_slot(g_cur_prog, 0);
         if (upr && upr->linked && upr->role != ROLE_IGNORE && !upr->is_ui && upr->role != ROLE_SKY &&
             g_vp_w >= 400 && g_vp_h >= 240) g_3d_draws_est++;
     }
-    if (!g_cfg_enabled || g_shadow_mode <= 0 || g_in_pass || g_frame_composited) return;
+    if (!g_cfg_enabled || (g_shadow_mode <= 0 && !need_post_depth()) || g_in_pass || g_frame_composited) return;
     if (!g_cur_prog || count <= 0) return;
 
     struct ProgRec *pr = prog_slot(g_cur_prog, 0);
@@ -2627,7 +3236,9 @@ static void init_aniso_once(void) {
 
 static int is_internal_tex(GLuint tex) {
     return tex != 0 && (tex == g_rt_scene.tex || tex == g_rt_sh_near.tex ||
-                        tex == g_rt_sh_far.tex || tex == g_rt_3d.tex);
+                        tex == g_rt_sh_far.tex || tex == g_rt_3d.tex ||
+                        tex == g_rt_b0.tex || tex == g_rt_b1.tex ||
+                        tex == g_rt_b2.tex || tex == g_rt_gr.tex);
 }
 
 /* ---------- Hooks ---------- */
@@ -3156,13 +3767,14 @@ static void hook_Clear(GLbitfield mask) {
             }
         }
     }
-    if (!g_in_pass && g_game_cur_fbo == 0 && !g_frame_composited && g_res_scale < 100 &&
+    if (!g_in_pass && g_game_cur_fbo == 0 && !g_frame_composited &&
+        (g_res_scale < 100 || need_post_fx()) &&
         (g_last_world_draws >= 3 || g_last_3d_draws >= 3) && g_vp_w >= 400 && g_vp_h >= 240 &&
         (g_max_vp_w < 400 || g_vp_w * 4 >= g_max_vp_w * 3) &&
         ((mask & (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)) == (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT))) {
-        int pct = g_res_scale < 40 ? 40 : g_res_scale;
-        int rw = ((g_vp_w * pct + 50) / 100) & ~1;
-        int rh = ((g_vp_h * pct + 50) / 100) & ~1;
+        int pct = g_res_scale < 40 ? 40 : (g_res_scale > 100 ? 100 : g_res_scale);
+        int rw = (pct == 100) ? g_vp_w : (((g_vp_w * pct + 50) / 100) & ~1);
+        int rh = (pct == 100) ? g_vp_h : (((g_vp_h * pct + 50) / 100) & ~1);
         if (rw < 128) rw = 128;
         if (rh < 128) rh = 128;
         if (ensure_3d_rt(rw, rh)) {
@@ -3193,7 +3805,7 @@ static EGLBoolean hook_eglChooseConfig(EGLDisplay dpy, const EGLint *attribs,
 }
 
 static EGLBoolean hook_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
-    if (!g_in_pass && g_cfg_enabled && g_shadow_mode > 0 && !g_frame_composited && g_world_draws >= 3) {
+    if (!g_in_pass && g_cfg_enabled && (g_shadow_mode > 0 || need_post_depth()) && !g_frame_composited && g_world_draws >= 3) {
         run_deferred_shadow_composite("swap");
     }
     if (!g_in_pass && g_rt_3d_active) resolve_3d_fbo("swap");
