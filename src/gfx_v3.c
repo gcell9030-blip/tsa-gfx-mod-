@@ -287,7 +287,7 @@ static int   g_installed = 0;
 
 static int   g_cfg_enabled = 1;
 static int   g_cfg_dump = 0;
-static int   g_cfg_log = 0;
+static int   g_cfg_log = 1;
 
 static int   g_shadow_mode = 1;          /* 0=off, 1=deferred composite, 2=debug overlay */
 static int   g_scene_depth_scale = 1;    /* 1=full-res scene depth, 2=half-res (faster) */
