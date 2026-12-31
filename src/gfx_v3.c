@@ -4485,11 +4485,12 @@ static void hook_Clear(GLbitfield mask) {
             }
         }
     }
-    if (!g_in_pass && g_game_cur_fbo == 0 && !g_frame_composited &&
+    if (!g_in_pass && g_game_cur_fbo == 0 && !g_frame_composited && !g_rt_3d_active &&
+        g_world_draws == 0 &&
         (g_res_scale < 100 || need_post_fx()) &&
         (g_last_world_draws >= 3 || g_last_3d_draws >= 3) && g_vp_w >= 400 && g_vp_h >= 240 &&
         (g_max_vp_w < 400 || g_vp_w * 4 >= g_max_vp_w * 3) &&
-        ((mask & (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)) == (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT))) {
+        ((mask & GL_DEPTH_BUFFER_BIT) != 0)) {
         int pct = g_res_scale < 40 ? 40 : (g_res_scale > 100 ? 100 : g_res_scale);
         int rw = (pct == 100) ? g_vp_w : (((g_vp_w * pct + 50) / 100) & ~1);
         int rh = (pct == 100) ? g_vp_h : (((g_vp_h * pct + 50) / 100) & ~1);
@@ -4501,6 +4502,21 @@ static void hook_Clear(GLbitfield mask) {
             g_rt_3d_full_h = g_vp_h;
             C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, g_rt_3d.fbo);
             C_ORIG(Viewport, 0, 0, g_rt_3d.w, g_rt_3d.h);
+            mask |= GL_COLOR_BUFFER_BIT;
+        }
+    } else if (!g_in_pass && !g_rt_3d_active && g_vp_w >= 400 && g_vp_h >= 240) {
+        static int g_r3d_skip_log = 0;
+        static unsigned int g_r3d_skip_f = 0xffffffffu;
+        if (g_r3d_skip_log < 12 || (g_frame_no % 240 == 0 && g_r3d_skip_f != (unsigned int)g_frame_no)) {
+            char sm[192];
+            snprintf(sm, sizeof(sm),
+                     "v3-r3d-skip f=%u fb=%u mask=0x%x vp=%dx%d max=%d fc=%d npfx=%d res=%d lwd=%d l3d=%d wd=%d",
+                     g_frame_no, (unsigned)g_game_cur_fbo, (unsigned)mask,
+                     (int)g_vp_w, (int)g_vp_h, (int)g_max_vp_w, g_frame_composited,
+                     need_post_fx(), g_res_scale, g_last_world_draws, g_last_3d_draws, g_world_draws);
+            glog(sm);
+            g_r3d_skip_log++;
+            g_r3d_skip_f = (unsigned int)g_frame_no;
         }
     }
     C_ORIG(Clear, mask);
