@@ -117,8 +117,6 @@ typedef void (*pfn_DepthMask)(GLboolean);
 typedef void (*pfn_CullFace)(GLenum);
 typedef void (*pfn_FrontFace)(GLenum);
 typedef void (*pfn_Clear)(GLbitfield);
-typedef void (*pfn_BindFramebuffer)(GLenum, GLuint);
-typedef void (*pfn_Scissor)(GLint, GLint, GLsizei, GLsizei);
 typedef void (*pfn_DrawElements)(GLenum, GLsizei, GLenum, const void *);
 typedef void (*pfn_DrawArrays)(GLenum, GLint, GLsizei);
 typedef EGLBoolean (*pfn_eglChooseConfig)(EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *);
@@ -155,8 +153,6 @@ static pfn_DepthMask                g_orig_DepthMask = NULL;
 static pfn_CullFace                 g_orig_CullFace = NULL;
 static pfn_FrontFace                g_orig_FrontFace = NULL;
 static pfn_Clear                    g_orig_Clear = NULL;
-static pfn_BindFramebuffer          g_orig_BindFramebuffer = NULL;
-static pfn_Scissor                  g_orig_Scissor = NULL;
 static pfn_DrawElements             g_orig_DrawElements = NULL;
 static pfn_DrawArrays               g_orig_DrawArrays = NULL;
 static pfn_eglChooseConfig          g_orig_eglChooseConfig = NULL;
@@ -287,82 +283,45 @@ static int   g_installed = 0;
 
 static int   g_cfg_enabled = 1;
 static int   g_cfg_dump = 0;
-static int   g_cfg_log = 0;
+static int   g_cfg_log = 1;
 
 static int   g_shadow_mode = 1;          /* 0=off, 1=deferred composite, 2=debug overlay */
 static int   g_scene_depth_scale = 1;    /* 1=full-res scene depth, 2=half-res (faster) */
 static int   g_sh_size = 1536;
-static float g_sh_range = 28.0f;
-static float g_sh_depth = 160.0f;
-static float g_sh_focus = 14.0f;
+static float g_sh_range = 55.0f;
+static float g_sh_depth = 260.0f;
+static float g_sh_focus = 28.0f;
 static int   g_sh_far_on = 1;
 static int   g_sh_far_size = 1024;
 static float g_sh_far_range = 160.0f;
-static float g_sh_far_depth = 320.0f;
-static float g_sh_far_focus = 110.0f;
-static float g_sh_str = 0.72f;
-static float g_sh_tint = 0.00f;
+static float g_sh_far_depth = 420.0f;
+static float g_sh_far_focus = 85.0f;
+static float g_sh_str = 0.42f;
+static float g_sh_tint = 0.14f;
 static float g_sh_lift = 0.0f;
 static float g_sh_bias = 0.0018f;
-static float g_sh_bias_scale = 3.0f;
-static float g_sh_normal_off = 0.14f;
-static float g_sh_poly_f = 2.8f;
-static float g_sh_poly_u = 2.0f;
+static float g_sh_bias_scale = 1.60f;
+static float g_sh_normal_off = 0.06f;
+static float g_sh_poly_f = 2.6f;
+static float g_sh_poly_u = 5.0f;
 static int   g_sh_pcf = 5;               /* 1, 5, or 9 */
-static int   g_sh_cull = 0;              /* 0=off, 1=GL_BACK, 2=GL_FRONT */
-static int   g_sh_skip_blend = 0;
-static int   g_sh_cast_skin = 1;
+static int   g_sh_cull = 1;              /* 0=off, 1=GL_BACK, 2=GL_FRONT */
+static int   g_sh_skip_blend = 1;
+static int   g_sh_cast_skin = 0;
 static int   g_sh_cast_alpha = 1;
-static int   g_sh_skip_alpha_nocut = 0;
+static int   g_sh_skip_alpha_nocut = 1;
 static float g_sh_alpha_cut = 0.45f;
-static float g_sh_fade_dist = 200.0f;
-static int   g_sh_force_rgba = 1;
+static float g_sh_fade_dist = 180.0f;
+static int   g_sh_force_rgba = 0;
 
 static int   g_sh_sun_auto = 1;
-static int   g_ssao_on = 0;
-static float g_ssao_str = 0.65f;
-static float g_ssao_rad = 0.60f;
-static int   g_sh_sun_flip = 1;
+static int   g_sh_sun_flip = 0;
 static int   g_sh_auto_flip_neg = 0;
 static float g_sun_cfg[3] = { 0.45f, 0.78f, 0.42f };
 
-static int   g_fog_on = 1;
-static float g_fog_end = 320.0f;
-static float g_fog_start = 90.0f;
-static float g_fog_density = 0.65f;
-static float g_fog_curve = 1.5f;
-static float g_fog_r = 0.72f;
-static float g_fog_g = 0.78f;
-static float g_fog_b = 0.86f;
-static float g_far_clip = 650.0f;
-#define UI_CFG_PATH "/sdcard/Trainz/gfx_ui.cfg"
-static int   g_res_scale = 100;
-static int   g_base_saved = 0, g_base_sh_mode = 1, g_base_fog_on = 1;
-static float g_base_fog_start = 90.0f, g_base_fog_end = 320.0f;
-static int   g_ui_override = 0, g_ui_dirty = 0;
-static int   g_pend_mask = 0, g_pend_res = 100, g_pend_sh = 512;
-static uint32_t g_pend_far = 0;
-static inline uint32_t f2u32(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
-static inline float u322f(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
-static int   g_mir_res = 100, g_mir_sh = 1536;
-static uint32_t g_mir_far = 0x44228000u; /* 650.0f */
-
-struct RT3D { GLuint fbo, tex, rbo; int w, h; };
-static struct RT3D g_rt_3d = {0, 0, 0, 0, 0};
-static GLuint g_prog_blit3d = 0;
-static GLint  g_loc_b3d_tex = -1;
-static int    g_rt_3d_active = 0;
-static int    g_rt_3d_full_w = 0, g_rt_3d_full_h = 0;
-static GLuint g_game_cur_fbo = 0;
-static int    g_3d_draws_est = 0, g_last_3d_draws = 0, g_last_world_draws = 0, g_empty_begins = 0;
-static int    g_fb_log_cnt = 0;
-static GLuint g_fb_log_seen[16];
+static int   g_fog_on = 0;
+static float g_fog_end = 260.0f;
 static int   g_aniso = 8;
-static int   g_highp_uv = 1;
-static int   g_vsync = -1;
-static int   g_vsync_applied = -99;
-static EGLDisplay g_vsync_dpy = EGL_NO_DISPLAY;
-static EGLSurface g_vsync_surf = EGL_NO_SURFACE;
 
 static time_t   g_cfg_mtime = 0;
 static uint32_t g_cfg_chk_frame = 0;
@@ -409,230 +368,9 @@ static char *trim_ws(char *s) {
     return s;
 }
 
-static int   g_ui_ov_mask = 0; /* 1=res_scale, 2=shadow_size, 4=far_clip */
-static int   g_sh_base_saved = 0, g_sh_base_mode = 1, g_sh_base_size = 1024, g_sh_base_far = 512;
-static int   g_fc_base_saved = 0, g_fc_base_fog_on = 0;
-static float g_fc_base_val = 0.0f, g_fc_base_fog_start = 90.0f, g_fc_base_fog_end = 320.0f;
-
-static void ui_save_sh_base(void) {
-    if (g_sh_base_saved) return;
-    g_sh_base_mode = g_shadow_mode > 0 ? g_shadow_mode : (g_base_sh_mode > 0 ? g_base_sh_mode : 1);
-    g_sh_base_size = g_sh_size;
-    g_sh_base_far  = g_sh_far_size;
-    g_sh_base_saved = 1;
-}
-
-static void ui_save_fc_base(void) {
-    if (g_fc_base_saved) return;
-    g_fc_base_val       = g_far_clip;
-    g_fc_base_fog_on    = g_fog_on;
-    g_fc_base_fog_start = g_fog_start;
-    g_fc_base_fog_end   = g_fog_end;
-    g_fc_base_saved = 1;
-}
-
-static void save_ui_cfg(void) {
-    if (g_ui_ov_mask == 0) {
-        remove(UI_CFG_PATH);
-        return;
-    }
-    FILE *f = fopen(UI_CFG_PATH, "w");
-    if (!f) return;
-    if (g_ui_ov_mask & 1)
-        fprintf(f, "res_scale=%d\n", g_res_scale);
-    if (g_ui_ov_mask & 2)
-        fprintf(f, "shadow_size=%d\n", (g_shadow_mode > 0) ? g_sh_size : 0);
-    if (g_ui_ov_mask & 4)
-        fprintf(f, "far_clip=%.0f\n", g_far_clip);
-    fclose(f);
-}
-
-static void load_ui_cfg(void) {
-    FILE *f = fopen(UI_CFG_PATH, "r");
-    if (!f) return;
-    char ln[128];
-    while (fgets(ln, sizeof(ln), f)) {
-        char *eq = strchr(ln, '=');
-        if (!eq) continue;
-        *eq = '\0';
-        char *k = ln, *v = eq + 1;
-        while (*k == ' ' || *k == '\t') k++;
-        if (strcmp(k, "res_scale") == 0) {
-            int r = atoi(v);
-            g_res_scale = r < 40 ? 40 : (r > 100 ? 100 : r);
-            g_ui_ov_mask |= 1;
-        } else if (strcmp(k, "shadow_size") == 0) {
-            ui_save_sh_base();
-            int sz = atoi(v);
-            if (sz <= 0) g_shadow_mode = 0;
-            else {
-                g_shadow_mode = g_sh_base_mode > 0 ? g_sh_base_mode : 1;
-                g_sh_size = sz > 2048 ? 2048 : (sz < 256 ? 256 : sz);
-                g_sh_far_size = (g_sh_size >= 1024 && g_sh_base_far > 512)
-                                ? g_sh_base_far
-                                : (g_sh_size > 512 ? 512 : 256);
-            }
-            g_ui_ov_mask |= 2;
-        } else if (strcmp(k, "far_clip") == 0) {
-            ui_save_fc_base();
-            float fc = strtof(v, NULL);
-            if (fc <= 0.0f) {
-                g_far_clip  = g_fc_base_val;
-                g_fog_on    = g_fc_base_fog_on;
-                g_fog_start = g_fc_base_fog_start;
-                g_fog_end   = g_fc_base_fog_end;
-            } else {
-                if (fc < 150.0f) fc = 150.0f;
-                if (fc > 20000.0f) fc = 20000.0f;
-                g_far_clip = fc;
-                g_fog_on = 1;
-                g_fog_end = fc * 0.96f;
-                g_fog_start = fc * 0.42f;
-                g_ui_ov_mask |= 4;
-            }
-        }
-    }
-    fclose(f);
-    if (g_ui_ov_mask) g_ui_override = 1;
-}
-
-static void apply_pending_ui(void) {
-    if (!__atomic_exchange_n(&g_ui_dirty, 0, __ATOMIC_ACQ_REL)) return;
-    int m = __atomic_exchange_n(&g_pend_mask, 0, __ATOMIC_ACQ_REL);
-    if (m & 8) {
-        g_ui_ov_mask = 0;
-        g_ui_override = 0;
-        remove(UI_CFG_PATH);
-        g_res_scale = 100;
-        if (g_sh_base_saved) {
-            g_shadow_mode = g_sh_base_mode;
-            g_sh_size     = g_sh_base_size;
-            g_sh_far_size = g_sh_base_far;
-        } else {
-            g_shadow_mode = g_base_sh_mode;
-        }
-        if (g_fc_base_saved) {
-            g_far_clip  = g_fc_base_val;
-            g_fog_on    = g_fc_base_fog_on;
-            g_fog_start = g_fc_base_fog_start;
-            g_fog_end   = g_fc_base_fog_end;
-        } else {
-            g_fog_on    = g_base_fog_on;
-            g_fog_start = g_base_fog_start;
-            g_fog_end   = g_base_fog_end;
-            g_far_clip  = 0.0f;
-        }
-    }
-    if (m & 1) {
-        int r = __atomic_load_n(&g_pend_res, __ATOMIC_RELAXED);
-        g_res_scale = r < 40 ? 40 : (r > 100 ? 100 : r);
-        g_ui_ov_mask |= 1;
-        g_ui_override = 1;
-    }
-    if (m & 2) {
-        ui_save_sh_base();
-        int sz = __atomic_load_n(&g_pend_sh, __ATOMIC_RELAXED);
-        if (sz <= 0) {
-            g_shadow_mode = 0;
-        } else {
-            if (sz < 256) sz = 256;
-            if (sz > 2048) sz = 2048;
-            g_shadow_mode = g_sh_base_mode > 0 ? g_sh_base_mode : 1;
-            g_sh_size = sz;
-            g_sh_far_size = (sz >= 1024 && g_sh_base_far > 512)
-                            ? g_sh_base_far
-                            : (sz > 512 ? 512 : 256);
-        }
-        g_ui_ov_mask |= 2;
-        g_ui_override = 1;
-    }
-    if (m & 4) {
-        ui_save_fc_base();
-        float fc = u322f(__atomic_load_n(&g_pend_far, __ATOMIC_RELAXED));
-        if (fc <= 0.0f) {
-            g_far_clip  = g_fc_base_val;
-            g_fog_on    = g_fc_base_fog_on;
-            g_fog_start = g_fc_base_fog_start;
-            g_fog_end   = g_fc_base_fog_end;
-            g_ui_ov_mask &= ~4;
-        } else {
-            if (fc < 150.0f) fc = 150.0f;
-            if (fc > 20000.0f) fc = 20000.0f;
-            g_far_clip = fc;
-            g_fog_on = 1;
-            g_fog_end = fc * 0.96f;
-            g_fog_start = fc * 0.42f;
-            g_ui_ov_mask |= 4;
-        }
-        g_ui_override = (g_ui_ov_mask != 0);
-    }
-    __atomic_store_n(&g_mir_res, g_res_scale, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_mir_sh, g_shadow_mode > 0 ? g_sh_size : 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_mir_far, f2u32(g_far_clip), __ATOMIC_RELEASE);
-    if (m & 7) save_ui_cfg();
-    char um[128];
-    snprintf(um, sizeof(um), "v3-ui res=%d sh=%d(m=%d) far=%.0f fog=%d(%.0f-%.0f)",
-             g_res_scale, g_sh_size, g_shadow_mode, g_far_clip, g_fog_on, g_fog_start, g_fog_end);
-    glog(um);
-}
-
-__attribute__((visibility("default"))) void tsagfx_set_res_scale(int pct) {
-    if (pct < 40) pct = 40;
-    if (pct > 100) pct = 100;
-    __atomic_store_n(&g_pend_res, pct, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_mir_res, pct, __ATOMIC_RELEASE);
-    __atomic_fetch_or(&g_pend_mask, 1, __ATOMIC_ACQ_REL);
-    __atomic_store_n(&g_ui_dirty, 1, __ATOMIC_RELEASE);
-}
-__attribute__((visibility("default"))) int tsagfx_get_res_scale(void) {
-    return __atomic_load_n(&g_mir_res, __ATOMIC_ACQUIRE);
-}
-__attribute__((visibility("default"))) void tsagfx_set_shadow_size(int sz) {
-    if (sz > 0) { if (sz < 256) sz = 256; if (sz > 1024) sz = 1024; }
-    else sz = 0;
-    __atomic_store_n(&g_pend_sh, sz, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_mir_sh, sz, __ATOMIC_RELEASE);
-    __atomic_fetch_or(&g_pend_mask, 2, __ATOMIC_ACQ_REL);
-    __atomic_store_n(&g_ui_dirty, 1, __ATOMIC_RELEASE);
-}
-__attribute__((visibility("default"))) int tsagfx_get_shadow_size(void) {
-    return __atomic_load_n(&g_mir_sh, __ATOMIC_ACQUIRE);
-}
-__attribute__((visibility("default"))) void tsagfx_set_far_clip(float dist) {
-    if (dist > 0.0f) { if (dist < 150.0f) dist = 150.0f; if (dist > 20000.0f) dist = 20000.0f; }
-    else dist = 0.0f;
-    __atomic_store_n(&g_pend_far, f2u32(dist), __ATOMIC_RELEASE);
-    __atomic_store_n(&g_mir_far, f2u32(dist), __ATOMIC_RELEASE);
-    __atomic_fetch_or(&g_pend_mask, 4, __ATOMIC_ACQ_REL);
-    __atomic_store_n(&g_ui_dirty, 1, __ATOMIC_RELEASE);
-}
-__attribute__((visibility("default"))) float tsagfx_get_far_clip(void) {
-    return u322f(__atomic_load_n(&g_mir_far, __ATOMIC_ACQUIRE));
-}
-__attribute__((visibility("default"))) void tsagfx_reset_video(void) {
-    __atomic_fetch_or(&g_pend_mask, 8, __ATOMIC_ACQ_REL);
-    __atomic_store_n(&g_ui_dirty, 1, __ATOMIC_RELEASE);
-}
-
 static void load_cfg(void) {
-    if (g_ui_override) return;
     struct stat st;
-    if (stat(CFG_PATH, &st) != 0) {
-        if (!g_base_saved) {
-            g_base_saved = 1;
-            g_base_sh_mode = g_shadow_mode > 0 ? g_shadow_mode : 1;
-            g_base_fog_on = g_fog_on;
-            g_base_fog_start = g_fog_start;
-            g_base_fog_end = g_fog_end;
-            load_ui_cfg();
-            if (g_res_scale < 40) g_res_scale = 40;
-            if (g_res_scale > 100) g_res_scale = 100;
-            __atomic_store_n(&g_mir_res, g_res_scale, __ATOMIC_RELEASE);
-            __atomic_store_n(&g_mir_sh, g_shadow_mode > 0 ? g_sh_size : 0, __ATOMIC_RELEASE);
-            __atomic_store_n(&g_mir_far, f2u32(g_far_clip), __ATOMIC_RELEASE);
-        }
-        return;
-    }
+    if (stat(CFG_PATH, &st) != 0) return;
     if (g_cfg_mtime != 0 && st.st_mtime == g_cfg_mtime) return;
     FILE *fp = fopen(CFG_PATH, "r");
     if (!fp) return;
@@ -677,9 +415,6 @@ static void load_cfg(void) {
         else if (strcmp(k, "shadow_skip_alpha_nocut") == 0) g_sh_skip_alpha_nocut = atoi(v) != 0;
         else if (strcmp(k, "shadow_alpha_cut") == 0) g_sh_alpha_cut = strtof(v, NULL);
         else if (strcmp(k, "shadow_fade_dist") == 0) g_sh_fade_dist = strtof(v, NULL);
-        else if (strcmp(k, "ssao_on") == 0) g_ssao_on = atoi(v) != 0;
-        else if (strcmp(k, "ssao_strength") == 0) g_ssao_str = strtof(v, NULL);
-        else if (strcmp(k, "ssao_radius") == 0) g_ssao_rad = strtof(v, NULL);
         else if (strcmp(k, "shadow_force_rgba") == 0) g_sh_force_rgba = atoi(v) != 0;
         else if (strcmp(k, "shadow_sun_auto") == 0) g_sh_sun_auto = atoi(v) != 0;
         else if (strcmp(k, "shadow_sun_flip") == 0) g_sh_sun_flip = atoi(v) != 0;
@@ -689,24 +424,14 @@ static void load_cfg(void) {
         else if (strcmp(k, "sun_z") == 0) g_sun_cfg[2] = strtof(v, NULL);
         else if (strcmp(k, "fog_on") == 0) g_fog_on = atoi(v) != 0;
         else if (strcmp(k, "fog_end") == 0) g_fog_end = strtof(v, NULL);
-        else if (strcmp(k, "fog_start") == 0) g_fog_start = strtof(v, NULL);
-        else if (strcmp(k, "fog_density") == 0) g_fog_density = strtof(v, NULL);
-        else if (strcmp(k, "fog_curve") == 0) g_fog_curve = strtof(v, NULL);
-        else if (strcmp(k, "fog_r") == 0) g_fog_r = strtof(v, NULL);
-        else if (strcmp(k, "fog_g") == 0) g_fog_g = strtof(v, NULL);
-        else if (strcmp(k, "fog_b") == 0) g_fog_b = strtof(v, NULL);
-        else if (strcmp(k, "far_clip") == 0) g_far_clip = strtof(v, NULL);
-        else if (strcmp(k, "res_scale") == 0) g_res_scale = atoi(v);
         else if (strcmp(k, "aniso") == 0) g_aniso = atoi(v);
-        else if (strcmp(k, "highp_uv") == 0) g_highp_uv = atoi(v) != 0;
-        else if (strcmp(k, "vsync") == 0) g_vsync = atoi(v);
     }
     fclose(fp);
 
     if (g_sh_size < 256) g_sh_size = 256;
-    if (g_sh_size > 1024) g_sh_size = 1024;
+    if (g_sh_size > 2048) g_sh_size = 2048;
     if (g_sh_far_size < 256) g_sh_far_size = 256;
-    if (g_sh_far_size > 1024) g_sh_far_size = 1024;
+    if (g_sh_far_size > 2048) g_sh_far_size = 2048;
     g_sh_range = gf_clamp(g_sh_range, 10.0f, 300.0f);
     g_sh_depth = gf_clamp(g_sh_depth, 40.0f, 1200.0f);
     g_sh_far_range = gf_clamp(g_sh_far_range, g_sh_range + 10.0f, 600.0f);
@@ -719,29 +444,8 @@ static void load_cfg(void) {
     g_sh_normal_off = gf_clamp(g_sh_normal_off, 0.0f, 0.8f);
     g_sh_alpha_cut = gf_clamp(g_sh_alpha_cut, 0.05f, 0.95f);
     g_sh_fade_dist = gf_clamp(g_sh_fade_dist, 20.0f, 1000.0f);
-    g_fog_start = gf_clamp(g_fog_start, 0.0f, 10000.0f);
-    g_fog_end = gf_clamp(g_fog_end, g_fog_start + 1.0f, 20000.0f);
-    g_fog_density = gf_clamp(g_fog_density, 0.0f, 1.0f);
-    g_fog_curve = gf_clamp(g_fog_curve, 0.0f, 8.0f);
-    g_fog_r = gf_clamp(g_fog_r, 0.0f, 1.0f);
-    g_fog_g = gf_clamp(g_fog_g, 0.0f, 1.0f);
-    g_fog_b = gf_clamp(g_fog_b, 0.0f, 1.0f);
-    if (g_far_clip > 0.0f) g_far_clip = gf_clamp(g_far_clip, 150.0f, 20000.0f);
     if (g_sh_pcf != 1 && g_sh_pcf != 5 && g_sh_pcf != 9) g_sh_pcf = 5;
     if (g_sh_cull < 0 || g_sh_cull > 2) g_sh_cull = 1;
-    if (!g_base_saved) {
-        g_base_saved = 1;
-        g_base_sh_mode = g_shadow_mode > 0 ? g_shadow_mode : 1;
-        g_base_fog_on = g_fog_on;
-        g_base_fog_start = g_fog_start;
-        g_base_fog_end = g_fog_end;
-        load_ui_cfg();
-    }
-    if (g_res_scale < 40) g_res_scale = 40;
-    if (g_res_scale > 100) g_res_scale = 100;
-    __atomic_store_n(&g_mir_res, g_res_scale, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_mir_sh, g_shadow_mode > 0 ? g_sh_size : 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_mir_far, f2u32(g_far_clip), __ATOMIC_RELEASE);
 }
 
 /* ---------- String helpers & read-only shader classification ---------- */
@@ -998,7 +702,6 @@ static int     g_depth_mask = 1;
 
 static struct DrawRec g_rec[REC_CAP];
 static int            g_rec_cnt = 0;
-static int g_ds_ok, g_ds_inv, g_ds_vbo, g_ds_ebo, g_ds_skin, g_ds_bmask, g_ds_blend, g_ds_frust, g_ds_fx, g_ds_alp;
 static int            g_world_draws = 0;
 static int            g_frame_composited = 0;
 static int            g_in_pass = 0;
@@ -1271,8 +974,10 @@ static const char *resolve_sun_view(const struct FrustumP *p, float out_v[3], fl
         }
     }
 
-    int do_flip = (g_sh_sun_flip != 0) ^ (g_sh_auto_flip_neg && out_raw[2] < -0.10f);
-    if (do_flip) {
+    if (g_sh_auto_flip_neg && out_raw[2] < -0.10f) {
+        out_v[0] = -out_v[0]; out_v[1] = -out_v[1]; out_v[2] = -out_v[2];
+    }
+    if (g_sh_sun_flip) {
         out_v[0] = -out_v[0]; out_v[1] = -out_v[1]; out_v[2] = -out_v[2];
     }
     return src;
@@ -1365,36 +1070,6 @@ static const char *VS_COMP =
     "    gl_Position = vec4(aPos, 0.0, 1.0);\n"
     "}\n";
 
-static const char *FS_FOG =
-    "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
-    "precision highp float;\n"
-    "#else\n"
-    "precision mediump float;\n"
-    "#endif\n"
-    "uniform sampler2D uSceneDepth;\n"
-    "uniform vec2  uProjZ;\n"
-    "uniform vec4  uFogRange;\n"
-    "uniform vec4  uFogColor;\n"
-    "varying vec2  vUV;\n"
-    "\n"
-    "float unpack24(vec4 c) {\n"
-    "    return dot(c.rgb, vec3(1.0, 1.0/255.0, 1.0/65025.0));\n"
-    "}\n"
-    "void main() {\n"
-    "    vec4 s = texture2D(uSceneDepth, vUV);\n"
-    "    float d = (uFogColor.a > 0.5) ? unpack24(s) : s.r;\n"
-    "    if (d >= 0.99999) { gl_FragColor = vec4(0.0); return; }\n"
-    "    float z_ndc = d * 2.0 - 1.0;\n"
-    "    float z_view = -uProjZ.y / min(z_ndc + uProjZ.x, -1e-5);\n"
-    "    float z_dist = max(-z_view, 0.01);\n"
-    "    float fD = clamp((z_dist - uFogRange.x) * uFogRange.y, 0.0, 1.0);\n"
-    "    if (fD <= 0.0) { gl_FragColor = vec4(0.0); return; }\n"
-    "    float k = uFogRange.w;\n"
-    "    float fT = (k > 0.05) ? ((1.0 - exp(-fD * k)) / max(1.0 - exp(-k), 1e-4)) : (fD * fD * (3.0 - 2.0 * fD));\n"
-    "    float fA = clamp(fT * uFogRange.z, 0.0, 1.0);\n"
-    "    gl_FragColor = vec4(uFogColor.rgb, fA);\n"
-    "}\n";
-
 static const char *FS_COMP =
     "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
     "precision highp float;\n"
@@ -1414,7 +1089,6 @@ static const char *FS_COMP =
     "uniform vec4  uShParams;\n"
     "uniform vec4  uShOpts;\n"
     "uniform vec4  uShExtras;\n"
-    "uniform vec3  uSsao;\n"
     "varying vec2  vUV;\n"
     "\n"
     "float unpack24(vec4 c) {\n"
@@ -1437,19 +1111,9 @@ static const char *FS_COMP =
     "    float z_view = -uProjZ.y / (z_ndc + uProjZ.x);\n"
     "    float z_dist = max(-z_view, 0.01);\n"
     "    vec2 ndc = uv * 2.0 - 1.0;\n"
-    "    vec3 ray = vec3((ndc.x + uProjParams.z) / uProjParams.x,\n"
-    "                    (ndc.y + uProjParams.w) / uProjParams.y, -1.0);\n"
+    "    vec3 ray = vec3((ndc.x - uProjParams.z) / uProjParams.x,\n"
+    "                    (ndc.y - uProjParams.w) / uProjParams.y, -1.0);\n"
     "    return ray * z_dist;\n"
-    "}\n"
-    "float ssaoTap(vec2 uv, vec3 pV, vec3 nV, float R) {\n"
-    "    vec2 sUV = clamp(uv, vec2(0.001), vec2(0.999));\n"
-    "    float dS = readSceneD(sUV);\n"
-    "    if (dS <= 0.0001 || dS >= 0.9998) return 0.0;\n"
-    "    vec3 v = reconViewPos(sUV, dS) - pV;\n"
-    "    float distS = length(v);\n"
-    "    float vn = dot(v, nV) / max(distS, 0.001);\n"
-    "    float rc = 1.0 - smoothstep(R * 0.5, R * 2.0, distS);\n"
-    "    return max(0.0, vn - 0.14) * rc;\n"
     "}\n"
     "float sampleShadowPCF(int isFar, vec3 coord, float bias) {\n"
     "    float texel = (isFar == 1) ? uShTexel.y : uShTexel.x;\n"
@@ -1500,15 +1164,11 @@ static const char *FS_COMP =
     "    vec3 nV = (nLen > 1e-6) ? (nRaw / nLen) : vec3(0.0, 0.0, 1.0);\n"
     "    float ndotl = dot(nV, uSunDirView);\n"
     "    float edgeKeep = smoothstep(0.35, 1.2, maxJump / max(dist * 0.02, 0.08));\n"
-    "    float rawFace = smoothstep(-0.08, 0.22, ndotl);\n"
-    "    float minFace = 1.0 - smoothstep(4.0, 7.0, dist);\n"
-    "    float faceFade = max(max(rawFace, edgeKeep), minFace);\n"
+    "    float faceFade = max(smoothstep(-0.08, 0.22, ndotl), edgeKeep);\n"
     "    float slope = clamp(1.0 - max(ndotl, 0.0), 0.0, 1.0);\n"
-    "    float dK = smoothstep(4.0, 28.0, dist);\n"
-    "    float biasBase = uShParams.y * (0.65 + slope * uShParams.z);\n"
-    "    float biasN = biasBase * mix(0.20, 1.0, dK);\n"
-    "    float biasF = biasBase * 1.45;\n"
-    "    vec3 pOff = pV + nV * (uShParams.w * (0.4 + 0.6 * slope) * mix(0.20, 1.0, dK));\n"
+    "    float biasN = uShParams.y * (0.65 + slope * uShParams.z);\n"
+    "    float biasF = biasN * 1.45;\n"
+    "    vec3 pOff = pV + nV * (uShParams.w * (0.4 + 0.6 * slope));\n"
     "    vec4 scN4 = uToShadowNear * vec4(pOff, 1.0);\n"
     "    vec3 scN = (scN4.xyz / scN4.w) * 0.5 + 0.5;\n"
     "    float edgeN = min(min(scN.x, 1.0 - scN.x), min(scN.y, 1.0 - scN.y));\n"
@@ -1539,24 +1199,6 @@ static const char *FS_COMP =
     "    vec3 mul = vec3(1.0 - s * (1.0 + t * 0.6),\n"
     "                    1.0 - s * (1.0 + t * 0.1),\n"
     "                    1.0 - s * max(1.0 - t * 1.1, 0.35));\n"
-    "    if (uSsao.x > 0.5 && uSsao.y > 0.001 && dist < 105.0) {\n"
-    "        float R = uSsao.z;\n"
-    "        vec2 uvR = clamp(R * 0.5 * abs(uProjParams.xy) / max(-pV.z, 0.25), uSceneTexel * 2.0, vec2(0.035));\n"
-    "        vec2 uvH = uvR * 0.55;\n"
-    "        vec2 uvD = uvR * 0.7071;\n"
-    "        float occ = 0.0;\n"
-    "        occ += ssaoTap(vUV + vec2( uvH.x, 0.0), pV, nV, R);\n"
-    "        occ += ssaoTap(vUV + vec2(-uvH.x, 0.0), pV, nV, R);\n"
-    "        occ += ssaoTap(vUV + vec2(0.0,  uvH.y), pV, nV, R);\n"
-    "        occ += ssaoTap(vUV + vec2(0.0, -uvH.y), pV, nV, R);\n"
-    "        occ += ssaoTap(vUV + vec2( uvD.x,  uvD.y), pV, nV, R);\n"
-    "        occ += ssaoTap(vUV + vec2(-uvD.x,  uvD.y), pV, nV, R);\n"
-    "        occ += ssaoTap(vUV + vec2( uvD.x, -uvD.y), pV, nV, R);\n"
-    "        occ += ssaoTap(vUV + vec2(-uvD.x, -uvD.y), pV, nV, R);\n"
-    "        float aoFade = (1.0 - smoothstep(55.0, 105.0, dist)) * distFade;\n"
-    "        float ao = clamp(1.0 - (occ * 0.30) * uSsao.y * aoFade, 0.25, 1.0);\n"
-    "        mul *= mix(1.0, ao, 1.0 - s * 0.45);\n"
-    "    }\n"
     "    gl_FragColor = vec4(clamp(mul, 0.08, 1.0), 1.0);\n"
     "}\n";
 
@@ -1594,18 +1236,12 @@ static GLint  g_loc_c_to_near = -1;
 static GLint  g_loc_c_to_far = -1;
 static GLint  g_loc_c_proj = -1;
 static GLint  g_loc_c_projz = -1;
-static GLuint g_prog_fog = 0;
-static GLint  g_loc_f_scene_d = -1;
-static GLint  g_loc_f_projz = -1;
-static GLint  g_loc_f_range = -1;
-static GLint  g_loc_f_color = -1;
 static GLint  g_loc_c_sun = -1;
 static GLint  g_loc_c_sctex = -1;
 static GLint  g_loc_c_shtex = -1;
 static GLint  g_loc_c_shpar = -1;
 static GLint  g_loc_c_shopts = -1;
 static GLint  g_loc_c_shex = -1;
-static GLint  g_loc_c_ssao = -1;
 
 static GLuint g_quad_vbo = 0;
 static struct DepthRT g_rt_scene;
@@ -1773,14 +1409,6 @@ static int ensure_internal_base(void) {
         glBindBuffer(GL_ARRAY_BUFFER, g_quad_vbo);
         glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
 
-        g_prog_fog = link_internal_prog(VS_COMP, FS_FOG, "aPos", NULL, "fog");
-        if (g_prog_fog) {
-            g_loc_f_scene_d = glGetUniformLocation(g_prog_fog, "uSceneDepth");
-            g_loc_f_projz   = glGetUniformLocation(g_prog_fog, "uProjZ");
-            g_loc_f_range   = glGetUniformLocation(g_prog_fog, "uFogRange");
-            g_loc_f_color   = glGetUniformLocation(g_prog_fog, "uFogColor");
-        }
-
         g_prog_comp = link_internal_prog(VS_COMP, FS_COMP, "aPos", NULL, "comp");
         if (g_prog_comp) {
             g_loc_c_scene_d = glGetUniformLocation(g_prog_comp, "uSceneDepth");
@@ -1796,7 +1424,6 @@ static int ensure_internal_base(void) {
             g_loc_c_shpar   = glGetUniformLocation(g_prog_comp, "uShParams");
             g_loc_c_shopts  = glGetUniformLocation(g_prog_comp, "uShOpts");
             g_loc_c_shex    = glGetUniformLocation(g_prog_comp, "uShExtras");
-            g_loc_c_ssao    = glGetUniformLocation(g_prog_comp, "uSsao");
         }
     }
     return g_prog_comp != 0;
@@ -1808,81 +1435,6 @@ struct SavedAttr {
     GLint enabled, vbo, size, type, norm, stride;
     void *ptr;
 };
-
-static int ensure_blit3d_prog(void) {
-    if (g_prog_blit3d) return 1;
-    static const char *vs_src =
-        "attribute vec2 aPos;\n"
-        "varying vec2 vUv;\n"
-        "void main(){ vUv=aPos*0.5+0.5; gl_Position=vec4(aPos,0.0,1.0); }\n";
-    static const char *fs_src =
-        "precision mediump float;\n"
-        "varying vec2 vUv;\n"
-        "uniform sampler2D uTex;\n"
-        "void main(){ gl_FragColor=texture2D(uTex,vUv); }\n";
-    GLuint vs = glCreateShader(GL_VERTEX_SHADER);
-    glShaderSource(vs, 1, &vs_src, NULL);
-    glCompileShader(vs);
-    GLint ok = 0; glGetShaderiv(vs, GL_COMPILE_STATUS, &ok);
-    if (!ok) { glDeleteShader(vs); return 0; }
-    GLuint fs = glCreateShader(GL_FRAGMENT_SHADER);
-    glShaderSource(fs, 1, &fs_src, NULL);
-    glCompileShader(fs);
-    ok = 0; glGetShaderiv(fs, GL_COMPILE_STATUS, &ok);
-    if (!ok) { glDeleteShader(vs); glDeleteShader(fs); return 0; }
-    GLuint pg = glCreateProgram();
-    glAttachShader(pg, vs); glAttachShader(pg, fs);
-    glBindAttribLocation(pg, 0, "aPos");
-    glLinkProgram(pg);
-    glDeleteShader(vs); glDeleteShader(fs);
-    ok = 0; glGetProgramiv(pg, GL_LINK_STATUS, &ok);
-    if (!ok) { glDeleteProgram(pg); return 0; }
-    g_prog_blit3d = pg;
-    g_loc_b3d_tex = glGetUniformLocation(pg, "uTex");
-    return 1;
-}
-
-static int ensure_3d_rt(int w, int h) {
-    if (g_rt_3d.fbo && g_rt_3d.w == w && g_rt_3d.h == h) return 1;
-    g_in_pass = 1;
-    GLint pfbo = 0, ptex = 0, prbo = 0;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &pfbo);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &ptex);
-    glGetIntegerv(GL_RENDERBUFFER_BINDING, &prbo);
-    if (g_rt_3d.fbo) { glDeleteFramebuffers(1, &g_rt_3d.fbo); g_rt_3d.fbo = 0; }
-    if (g_rt_3d.tex) { glDeleteTextures(1, &g_rt_3d.tex); g_rt_3d.tex = 0; }
-    if (g_rt_3d.rbo) { glDeleteRenderbuffers(1, &g_rt_3d.rbo); g_rt_3d.rbo = 0; }
-    glGenTextures(1, &g_rt_3d.tex);
-    glBindTexture(GL_TEXTURE_2D, g_rt_3d.tex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-    glGenRenderbuffers(1, &g_rt_3d.rbo);
-    glBindRenderbuffer(GL_RENDERBUFFER, g_rt_3d.rbo);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h);
-    glGenFramebuffers(1, &g_rt_3d.fbo);
-    C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, g_rt_3d.fbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_rt_3d.tex, 0);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g_rt_3d.rbo);
-    GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-    C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, (GLuint)pfbo);
-    glBindTexture(GL_TEXTURE_2D, (GLuint)ptex);
-    glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)prbo);
-    g_in_pass = 0;
-    if (st != GL_FRAMEBUFFER_COMPLETE) {
-        char em[96]; snprintf(em, sizeof(em), "v3-r3d fbo_fail %dx%d st=0x%x", w, h, (unsigned)st); glog(em);
-        if (g_rt_3d.fbo) { glDeleteFramebuffers(1, &g_rt_3d.fbo); g_rt_3d.fbo = 0; }
-        if (g_rt_3d.tex) { glDeleteTextures(1, &g_rt_3d.tex); g_rt_3d.tex = 0; }
-        if (g_rt_3d.rbo) { glDeleteRenderbuffers(1, &g_rt_3d.rbo); g_rt_3d.rbo = 0; }
-        g_rt_3d.w = g_rt_3d.h = 0;
-        return 0;
-    }
-    g_rt_3d.w = w; g_rt_3d.h = h;
-    char om[96]; snprintf(om, sizeof(om), "v3-r3d alloc %dx%d pct=%d", w, h, g_res_scale); glog(om);
-    return 1;
-}
 
 struct SavedGL {
     GLint prog, fbo, vbo, ebo, act_tex;
@@ -2027,26 +1579,25 @@ static void draw_depth_list(const struct DepthRT *rt, const struct DepthProgs *d
     GLuint active_ebo = 0;
     int uv_enabled = 0;
 
-    if (is_shadow) { g_ds_ok = g_ds_inv = g_ds_vbo = g_ds_ebo = g_ds_skin = g_ds_bmask = g_ds_blend = g_ds_frust = g_ds_fx = g_ds_alp = 0; }
     for (int i = 0; i < g_rec_cnt; i++) {
         const struct DrawRec *dr = &g_rec[i];
-        if (!dr->valid || dr->count <= 0) { if (is_shadow) g_ds_inv++; continue; }
-        if (!dr->pos.vbo) { if (is_shadow) g_ds_vbo++; continue; }
-        if (dr->is_indexed && !dr->ebo) { if (is_shadow) g_ds_ebo++; continue; }
-        if (dr->role == ROLE_WORLD_SKIN && !g_sh_cast_skin) { if (is_shadow) g_ds_skin++; continue; }
-        if (dr->blend_on && !dr->depth_mask) { if (is_shadow) g_ds_bmask++; continue; }
-        if (is_shadow && dr->blend_on && g_sh_skip_blend) { g_ds_blend++; continue; }
+        if (!dr->valid || dr->count <= 0) continue;
+        if (!dr->pos.vbo) continue;
+        if (dr->is_indexed && !dr->ebo) continue;
+        if (dr->role == ROLE_WORLD_SKIN && !g_sh_cast_skin) continue;
+        if (dr->blend_on && !dr->depth_mask) continue;
+        if (is_shadow && dr->blend_on && g_sh_skip_blend) continue;
 
         struct FrustumP df;
-        if (!extract_frustum_from_mvp(dr->raw_mvp, &df, 0)) { if (is_shadow) g_ds_frust++; continue; }
+        if (!extract_frustum_from_mvp(dr->raw_mvp, &df, 0)) continue;
         if (gf_abs(df.fx - frustum->fx) / frustum->fx > 0.10f ||
-            gf_abs(df.fy - frustum->fy) / frustum->fy > 0.10f) { if (is_shadow) g_ds_fx++; continue; }
+            gf_abs(df.fy - frustum->fy) / frustum->fy > 0.10f) continue;
 
         int use_alpha = 0;
         if (dr->role == ROLE_ALPHA) {
-            if (is_shadow && !g_sh_cast_alpha) { g_ds_alp++; continue; }
+            if (is_shadow && !g_sh_cast_alpha) continue;
             if (dr->has_uv && dr->diff_tex != 0 && dr->uv.vbo != 0) use_alpha = 1;
-            else if (g_sh_skip_alpha_nocut) { if (is_shadow) g_ds_alp++; continue; }
+            else if (g_sh_skip_alpha_nocut) continue;
         }
 
         float vm[16], mvp[16];
@@ -2094,7 +1645,6 @@ static void draw_depth_list(const struct DepthRT *rt, const struct DepthProgs *d
             }
         }
 
-        if (is_shadow) g_ds_ok++;
         if (dr->is_indexed) {
             if (active_ebo != dr->ebo) {
                 glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, dr->ebo);
@@ -2110,7 +1660,7 @@ static void draw_depth_list(const struct DepthRT *rt, const struct DepthProgs *d
 /* ---------- Main Same-Frame 3-Pass Deferred Shadow Composite ---------- */
 
 static void build_light_vp(const float sun_v[3], float range, float depth, float focus_fwd, float out[16]) {
-    float focus[3] = { 0.0f, 0.0f, -(focus_fwd < 6.0f ? 6.0f : focus_fwd) };
+    float focus[3] = { 0.0f, 0.0f, -focus_fwd };
     float half_d = depth * 0.5f;
     float eye[3] = {
         focus[0] + sun_v[0] * half_d,
@@ -2130,13 +1680,10 @@ static void run_deferred_shadow_composite(const char *trigger_name) {
     if (!g_cfg_enabled || g_shadow_mode <= 0 || g_in_pass || g_frame_composited) return;
     if (g_rec_cnt < 3 || g_world_draws < 3) return;
 
-    GLint vp_x = (g_scene_vp_valid && g_scene_vp[2] >= 400) ? g_scene_vp[0] : g_vp_x;
-    GLint vp_y = (g_scene_vp_valid && g_scene_vp[2] >= 400) ? g_scene_vp[1] : g_vp_y;
-    GLint vp_w = (g_scene_vp_valid && g_scene_vp[2] >= 400) ? g_scene_vp[2] : g_vp_w;
-    GLint vp_h = (g_scene_vp_valid && g_scene_vp[3] >= 240) ? g_scene_vp[3] : g_vp_h;
-    if (g_max_vp_w >= 400 && g_max_vp_h >= 240 && vp_w < g_max_vp_w) {
-        vp_x = 0; vp_y = 0; vp_w = g_max_vp_w; vp_h = g_max_vp_h;
-    }
+    GLint vp_x = g_scene_vp_valid ? g_scene_vp[0] : g_vp_x;
+    GLint vp_y = g_scene_vp_valid ? g_scene_vp[1] : g_vp_y;
+    GLint vp_w = g_scene_vp_valid ? g_scene_vp[2] : g_vp_w;
+    GLint vp_h = g_scene_vp_valid ? g_scene_vp[3] : g_vp_h;
     if (vp_w < 400 || vp_h < 240) return;
     if (g_max_vp_w >= 400 && vp_w * 4 < g_max_vp_w * 3) return;
 
@@ -2152,8 +1699,8 @@ static void run_deferred_shadow_composite(const char *trigger_name) {
 
     if (!ensure_internal_base()) goto done;
 
-    int sc_w = (g_rt_3d_active && sv.fbo == (GLint)g_rt_3d.fbo) ? g_rt_3d.w : (vp_w / g_scene_depth_scale);
-    int sc_h = (g_rt_3d_active && sv.fbo == (GLint)g_rt_3d.fbo) ? g_rt_3d.h : (vp_h / g_scene_depth_scale);
+    int sc_w = vp_w / g_scene_depth_scale;
+    int sc_h = vp_h / g_scene_depth_scale;
     if (!ensure_depth_rt(&g_rt_scene, sc_w, sc_h, DFMT_NONE)) goto done;
     if (!ensure_depth_rt(&g_rt_sh_near, g_sh_size, g_sh_size, DFMT_NONE)) goto done;
     int use_far = g_sh_far_on;
@@ -2191,15 +1738,9 @@ static void run_deferred_shadow_composite(const char *trigger_name) {
 
     /* Pass 3: Full-screen multiplicative deferred composite onto game FBO */
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)sv.fbo);
-    if (g_rt_3d_active && sv.fbo == (GLint)g_rt_3d.fbo) {
-        if (g_sys_Viewport) g_sys_Viewport(0, 0, g_rt_3d.w, g_rt_3d.h);
-        else glViewport(0, 0, g_rt_3d.w, g_rt_3d.h);
-    } else {
-        if (g_sys_Viewport) g_sys_Viewport(vp_x, vp_y, vp_w, vp_h);
-        else glViewport(vp_x, vp_y, vp_w, vp_h);
-    }
+    if (g_sys_Viewport) g_sys_Viewport(vp_x, vp_y, vp_w, vp_h);
+    else glViewport(vp_x, vp_y, vp_w, vp_h);
     glDisable(GL_SCISSOR_TEST);
-    glScissor(0, 0, g_max_vp_w > 0 ? g_max_vp_w : vp_w, g_max_vp_h > 0 ? g_max_vp_h : vp_h);
     glDisable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
     glDisable(GL_CULL_FACE);
@@ -2237,29 +1778,12 @@ static void run_deferred_shadow_composite(const char *trigger_name) {
                 sh_is_rgb ? 1.0f : 0.0f);
     float fade_d = g_fog_on ? gf_min(g_sh_fade_dist, g_fog_end) : g_sh_fade_dist;
     glUniform4f(g_loc_c_shex, g_sh_tint, g_sh_lift, fade_d, (float)g_shadow_mode);
-    {
-        float ao_s = g_ssao_str < 0.0f ? 0.0f : (g_ssao_str > 2.0f ? 2.0f : g_ssao_str);
-        float ao_r = g_ssao_rad < 0.08f ? 0.08f : (g_ssao_rad > 3.0f ? 3.0f : g_ssao_rad);
-        glUniform3f(g_loc_c_ssao, g_ssao_on ? 1.0f : 0.0f, ao_s, ao_r);
-    }
 
     for (int i = 1; i < MAX_SAVED_AT; i++) glDisableVertexAttribArray((GLuint)i);
     glBindBuffer(GL_ARRAY_BUFFER, g_quad_vbo);
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, (const void *)0);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-
-    if (g_fog_on && g_prog_fog && g_fog_density > 0.005f) {
-        float f_span = g_fog_end - g_fog_start;
-        if (f_span < 1.0f) f_span = 1.0f;
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glUseProgram(g_prog_fog);
-        glUniform1i(g_loc_f_scene_d, 0);
-        glUniform2f(g_loc_f_projz, frustum.p22, frustum.p23);
-        glUniform4f(g_loc_f_range, g_fog_start, 1.0f / f_span, g_fog_density, g_fog_curve);
-        glUniform4f(g_loc_f_color, g_fog_r, g_fog_g, g_fog_b, sc_is_rgb ? 1.0f : 0.0f);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    }
 
     g_frame_composited = 1;
     if (strcmp(trigger_name, "ui") == 0) g_ui_triggers++;
@@ -2279,7 +1803,6 @@ static void run_deferred_shadow_composite(const char *trigger_name) {
                      frustum.fx, frustum.fy, frustum.near_z, frustum.far_z,
                      g_ui_triggers, g_swap_triggers);
             glog(msg);
-            { char dm[192]; snprintf(dm, sizeof(dm), "v3-ds f=%u ok=%d inv=%d vbo=%d ebo=%d skin=%d bmask=%d blend=%d frust=%d fx=%d alp=%d", g_frame_no, g_ds_ok, g_ds_inv, g_ds_vbo, g_ds_ebo, g_ds_skin, g_ds_bmask, g_ds_blend, g_ds_frust, g_ds_fx, g_ds_alp); glog(dm); }
         }
     }
 
@@ -2288,71 +1811,13 @@ done:
     g_in_pass = 0;
 }
 
-static void resolve_3d_fbo(const char *tag) {
-    if (!g_rt_3d_active || g_in_pass) return;
-    int fw = g_rt_3d_full_w > 0 ? g_rt_3d_full_w : g_vp_w;
-    int fh = g_rt_3d_full_h > 0 ? g_rt_3d_full_h : g_vp_h;
-    int rw = g_rt_3d.w, rh = g_rt_3d.h;
-    g_in_pass = 1;
-    struct SavedGL sv;
-    save_gl_state(&sv);
-    C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, 0);
-    if (g_sys_Viewport) g_sys_Viewport(0, 0, fw, fh);
-    else C_ORIG(Viewport, 0, 0, fw, fh);
-    glDisable(GL_SCISSOR_TEST);
-    glDisable(GL_BLEND);
-    glDisable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
-    glDisable(GL_CULL_FACE);
-    glDisable(GL_POLYGON_OFFSET_FILL);
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    if (ensure_blit3d_prog()) {
-        static const float q[8] = { -1.f, -1.f, 1.f, -1.f, -1.f, 1.f, 1.f, 1.f };
-        glUseProgram(g_prog_blit3d);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, g_rt_3d.tex);
-        glUniform1i(g_loc_b3d_tex, 0);
-        for (int i = 1; i < MAX_SAVED_AT; i++) glDisableVertexAttribArray((GLuint)i);
-        glBindBuffer(GL_ARRAY_BUFFER, 0);
-        glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, q);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    }
-    restore_gl_state(&sv);
-    C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, 0);
-    if (g_sys_Viewport) g_sys_Viewport(0, 0, fw, fh);
-    else C_ORIG(Viewport, 0, 0, fw, fh);
-    if (sv.sc_on && rw > 0 && rh > 0) {
-        int sx = (int)((long long)sv.sc_box[0] * fw / rw);
-        int sy = (int)((long long)sv.sc_box[1] * fh / rh);
-        int sw = (int)((long long)sv.sc_box[2] * fw / rw);
-        int sh = (int)((long long)sv.sc_box[3] * fh / rh);
-        C_ORIG(Scissor, sx, sy, sw, sh);
-    }
-    g_rt_3d_active = 0;
-    g_game_cur_fbo = 0;
-    g_in_pass = 0;
-    if (g_frame_no == 5 || g_frame_no == 30 || (g_frame_no % 180) == 0) {
-        char bm[96]; snprintf(bm, sizeof(bm), "v3-r3d blit tag=%s %dx%d->%dx%d", tag, rw, rh, fw, fh); glog(bm);
-    }
-}
-
 static void begin_new_frame_state(void) {
-    if (g_rec_cnt > 0 || g_world_draws > 0 || g_3d_draws_est > 0 || g_empty_begins >= 2) {
-        g_last_world_draws = g_world_draws;
-        g_last_3d_draws = g_3d_draws_est;
-        g_empty_begins = 0;
-    } else {
-        g_empty_begins++;
-    }
     g_rec_cnt = 0;
     g_world_draws = 0;
-    g_3d_draws_est = 0;
     g_frame_composited = 0;
     g_scene_vp_valid = 0;
     g_frame_no++;
-    apply_pending_ui();
-    if (!g_ui_override && g_frame_no - g_cfg_chk_frame >= 90) {
+    if (g_frame_no - g_cfg_chk_frame >= 90) {
         g_cfg_chk_frame = g_frame_no;
         load_cfg();
     }
@@ -2508,22 +1973,6 @@ static void reflect_program(struct ProgRec *pr) {
 
 static void record_draw(int is_indexed, GLenum mode, GLsizei count,
                         GLenum idx_type, GLint first, const void *indices) {
-    if (g_rt_3d_active && !g_in_pass && g_cur_prog && count > 0) {
-        struct ProgRec *upr = prog_slot(g_cur_prog, 0);
-        if (upr && upr->linked) {
-            if (upr->role == ROLE_IGNORE || upr->is_ui) {
-                if (g_cfg_enabled && g_shadow_mode > 0 && !g_frame_composited && g_world_draws >= 3)
-                    run_deferred_shadow_composite("ui");
-                resolve_3d_fbo("ui");
-                return;
-            }
-            if (upr->role != ROLE_SKY) g_3d_draws_est++;
-        }
-    } else if (!g_in_pass && g_cur_prog && count > 0 && g_res_scale < 100) {
-        struct ProgRec *upr = prog_slot(g_cur_prog, 0);
-        if (upr && upr->linked && upr->role != ROLE_IGNORE && !upr->is_ui && upr->role != ROLE_SKY &&
-            g_vp_w >= 400 && g_vp_h >= 240) g_3d_draws_est++;
-    }
     if (!g_cfg_enabled || g_shadow_mode <= 0 || g_in_pass || g_frame_composited) return;
     if (!g_cur_prog || count <= 0) return;
 
@@ -2532,7 +1981,6 @@ static void record_draw(int is_indexed, GLenum mode, GLsizei count,
 
     if (pr->role == ROLE_IGNORE || pr->is_ui) {
         if (g_world_draws >= 3) run_deferred_shadow_composite("ui");
-        if (g_rt_3d_active) resolve_3d_fbo("ui");
         return;
     }
     if (pr->role == ROLE_SKY) return;
@@ -2557,7 +2005,6 @@ static void record_draw(int is_indexed, GLenum mode, GLsizei count,
 
     if (is_ortho_matrix(mvp)) {
         if (g_world_draws >= 3) run_deferred_shadow_composite("ui");
-        if (g_rt_3d_active) resolve_3d_fbo("ortho");
         return;
     }
 
@@ -2645,108 +2092,14 @@ static int is_internal_tex(GLuint tex) {
 
 /* ---------- Hooks ---------- */
 
-#define HP_SLOTS 64
-struct HpOrig { GLuint shader; char *src; };
-static struct HpOrig g_hp_orig[HP_SLOTS];
-static int g_hp_patched_cnt = 0;
-static int g_fs_highp_ok = -1;
-
-static int check_fs_highp(void) {
-    if (g_fs_highp_ok < 0) {
-        GLint range[2] = { 0, 0 }, prec = 0;
-        glGetShaderPrecisionFormat(GL_FRAGMENT_SHADER, GL_HIGH_FLOAT, range, &prec);
-        g_fs_highp_ok = (prec > 0) ? 1 : 0;
-    }
-    return g_fs_highp_ok;
-}
-
-static void hp_clear(GLuint sh) {
-    for (int i = 0; i < HP_SLOTS; i++) {
-        if (g_hp_orig[i].shader == sh) {
-            free(g_hp_orig[i].src);
-            g_hp_orig[i].src = NULL;
-            g_hp_orig[i].shader = 0;
-            return;
-        }
-    }
-}
-
-static int hp_save(GLuint sh, const char *orig, size_t len) {
-    hp_clear(sh);
-    for (int i = 0; i < HP_SLOTS; i++) {
-        if (g_hp_orig[i].shader == 0) {
-            char *copy = (char *)malloc(len + 1);
-            if (!copy) return 0;
-            memcpy(copy, orig, len);
-            copy[len] = '\0';
-            g_hp_orig[i].shader = sh;
-            g_hp_orig[i].src = copy;
-            return 1;
-        }
-    }
-    return 0;
-}
-
-static char *hp_take(GLuint sh) {
-    for (int i = 0; i < HP_SLOTS; i++) {
-        if (g_hp_orig[i].shader == sh) {
-            char *ptr = g_hp_orig[i].src;
-            g_hp_orig[i].src = NULL;
-            g_hp_orig[i].shader = 0;
-            return ptr;
-        }
-    }
-    return NULL;
-}
-
-static char *hp_replace_all(const char *src, const char *old_s, const char *new_s, int *chg) {
-    size_t old_l = strlen(old_s), new_l = strlen(new_s), hits = 0;
-    const char *p = src;
-    while ((p = strstr(p, old_s)) != NULL) { hits++; p += old_l; }
-    if (!hits) return NULL;
-    size_t out_sz = strlen(src) + 1;
-    if (new_l > old_l) out_sz += hits * (new_l - old_l);
-    char *out = (char *)malloc(out_sz);
-    if (!out) return NULL;
-    const char *cur = src;
-    char *dst = out;
-    while ((p = strstr(cur, old_s)) != NULL) {
-        size_t chunk = (size_t)(p - cur);
-        memcpy(dst, cur, chunk); dst += chunk;
-        memcpy(dst, new_s, new_l); dst += new_l;
-        cur = p + old_l;
-    }
-    memcpy(dst, cur, strlen(cur) + 1);
-    *chg += (int)hits;
-    return out;
-}
-
-static char *hp_upgrade_uv(const char *src, int *chg) {
-    static const char *const pairs[][2] = {
-        { "varying mediump vec2 fp_texture", "varying highp vec2 fp_texture" },
-        { "attribute mediump vec2 texture",  "attribute highp vec2 texture" },
-        { "attribute mediump vec3 texture",  "attribute highp vec3 texture" },
-    };
-    *chg = 0;
-    char *cur = NULL;
-    for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++) {
-        char *nxt = hp_replace_all(cur ? cur : src, pairs[i][0], pairs[i][1], chg);
-        if (nxt) { free(cur); cur = nxt; }
-    }
-    return cur;
-}
-
 static void hook_ShaderSource(GLuint shader, GLsizei count,
                               const GLchar *const *string, const GLint *length) {
-    char *patched = NULL;
-    if (!g_in_pass) hp_clear(shader);
     if (!g_in_pass && count > 0 && string) {
         size_t total = 0;
-        int truncated = 0;
         for (GLsizei i = 0; i < count; i++) {
             if (!string[i]) continue;
             size_t part = (length && length[i] >= 0) ? (size_t)length[i] : strlen(string[i]);
-            if (total + part > MAX_SH_BYTES) { total = MAX_SH_BYTES; truncated = 1; break; }
+            if (total + part > MAX_SH_BYTES) { total = MAX_SH_BYTES; break; }
             total += part;
         }
         if (total > 0) {
@@ -2777,53 +2130,15 @@ static void hook_ShaderSource(GLuint shader, GLsizei count,
                     sr->light_neg = detect_negated_light_expr(buf);
                     dump_shader_ro(shader, sr->name, buf, off);
                 }
-                if (g_cfg_enabled && g_highp_uv && !truncated && strlen(buf) == off &&
-                    (!sr || !sr->is_ui) && check_fs_highp()) {
-                    int chg = 0;
-                    char *cand = hp_upgrade_uv(buf, &chg);
-                    if (cand && chg > 0 && hp_save(shader, buf, off)) {
-                        patched = cand;
-                        if (++g_hp_patched_cnt <= 8) {
-                            char msg[160];
-                            snprintf(msg, sizeof(msg), "highp-uv sh=%u name=%s chg=%d",
-                                     shader, sr ? sr->name : "?", chg);
-                            glog(msg);
-                        }
-                    } else {
-                        free(cand);
-                    }
-                }
                 free(buf);
             }
         }
-    }
-    if (patched) {
-        const GLchar *const src[1] = { patched };
-        C_ORIG(ShaderSource, shader, 1, src, NULL);
-        free(patched);
-        return;
     }
     C_ORIG(ShaderSource, shader, count, string, length);
 }
 
 static void hook_CompileShader(GLuint shader) {
     C_ORIG(CompileShader, shader);
-    if (!g_in_pass) {
-        char *orig = hp_take(shader);
-        if (orig) {
-            GLint ok = 0;
-            glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
-            if (!ok) {
-                const GLchar *const src[1] = { orig };
-                C_ORIG(ShaderSource, shader, 1, src, NULL);
-                C_ORIG(CompileShader, shader);
-                char msg[96];
-                snprintf(msg, sizeof(msg), "highp-uv fallback sh=%u", shader);
-                glog(msg);
-            }
-            free(orig);
-        }
-    }
 }
 
 static void hook_AttachShader(GLuint program, GLuint shader) {
@@ -2879,71 +2194,39 @@ static void hook_DeleteProgram(GLuint program) {
     C_ORIG(DeleteProgram, program);
 }
 
-static int apply_far_clip(float m[16]) {
-    if (g_far_clip <= 0.0f) return 0;
-    struct FrustumP f;
-    if (!extract_frustum_from_mvp(m, &f, 0)) return 0;
-    if (f.far_z <= g_far_clip + 1.0f) return 0;
-    if (g_far_clip <= f.near_z * 8.0f) return 0;
-
-    float n = f.near_z;
-    float fc = g_far_clip;
-    float p22_new = -(fc + n) / (fc - n);
-    float p23_new = -(2.0f * fc * n) / (fc - n);
-
-    m[2]  = -p22_new * m[3];
-    m[6]  = -p22_new * m[7];
-    m[10] = -p22_new * m[11];
-    m[14] = -p22_new * m[15] + p23_new;
-    return 1;
-}
-
 static void hook_UniformMatrix4fv(GLint loc, GLsizei count, GLboolean transpose, const GLfloat *val) {
-    if (g_in_pass || !g_cfg_enabled || !val || count != 1 || !g_cur_prog) {
-        C_ORIG(UniformMatrix4fv, loc, count, transpose, val);
-        return;
-    }
+    C_ORIG(UniformMatrix4fv, loc, count, transpose, val);
+    if (g_in_pass || !g_cfg_enabled || !val || count != 1 || !g_cur_prog) return;
 
     struct ProgRec *pr = prog_slot(g_cur_prog, 0);
-    if (!pr || pr->role == ROLE_IGNORE || pr->role == ROLE_SKY) {
-        C_ORIG(UniformMatrix4fv, loc, count, transpose, val);
-        return;
-    }
+    if (!pr || pr->role == ROLE_IGNORE || pr->role == ROLE_SKY) return;
 
     float m[16];
     if (transpose) mat4_transpose(val, m);
     else memcpy(m, val, sizeof(m));
 
-    int patched = 0;
     if (loc == pr->loc_mvp && pr->loc_mvp >= 0) {
-        patched = apply_far_clip(m);
         memcpy(pr->last_mvp, m, sizeof(m));
         pr->has_mvp = 1;
     } else if (loc == pr->loc_model && pr->loc_model >= 0) {
         memcpy(pr->last_model, m, sizeof(m));
         pr->has_model = 1;
     } else if (loc == pr->loc_vp && pr->loc_vp >= 0) {
-        patched = apply_far_clip(m);
         memcpy(pr->last_vp, m, sizeof(m));
         pr->has_vp = 1;
     } else if (loc == pr->loc_mv && pr->loc_mv >= 0) {
         memcpy(pr->last_mv, m, sizeof(m));
         pr->has_mv = 1;
     } else if (loc == pr->loc_proj && pr->loc_proj >= 0) {
-        patched = apply_far_clip(m);
         memcpy(pr->last_proj, m, sizeof(m));
         pr->has_proj = 1;
     } else if (pr->loc_mvp < 0 && !pr->has_vp && !pr->has_proj) {
         if (pr->auto_mvp_loc == loc || extract_frustum_from_mvp(m, NULL, 0)) {
             pr->auto_mvp_loc = loc;
-            patched = apply_far_clip(m);
             memcpy(pr->last_mvp, m, sizeof(m));
             pr->has_mvp = 1;
         }
     }
-
-    if (patched) C_ORIG(UniformMatrix4fv, loc, count, GL_FALSE, m);
-    else C_ORIG(UniformMatrix4fv, loc, count, transpose, val);
 }
 
 static void record_light_vec(GLint loc, float x, float y, float z) {
@@ -3080,55 +2363,13 @@ static void hook_BindTexture(GLenum target, GLuint tex) {
     }
 }
 
-static void hook_BindFramebuffer(GLenum target, GLuint fb) {
-    if (!g_in_pass && target == GL_FRAMEBUFFER) {
-        if (g_fb_log_cnt < 16 && g_frame_no >= 2) {
-            int seen = 0;
-            for (int i = 0; i < g_fb_log_cnt; i++) if (g_fb_log_seen[i] == fb) { seen = 1; break; }
-            if (!seen) {
-                g_fb_log_seen[g_fb_log_cnt++] = fb;
-                char fm[96]; snprintf(fm, sizeof(fm), "v3-fb f=%u fb=%u vp=%dx%d r3d=%d",
-                                      g_frame_no, (unsigned)fb, (int)g_vp_w, (int)g_vp_h, g_rt_3d_active); glog(fm);
-            }
-        }
-        g_game_cur_fbo = fb;
-        if (fb == 0 && g_rt_3d_active && !g_frame_composited) {
-            C_ORIG(BindFramebuffer, target, g_rt_3d.fbo);
-            return;
-        }
-    }
-    C_ORIG(BindFramebuffer, target, fb);
-}
-
-static void hook_Scissor(GLint x, GLint y, GLsizei w, GLsizei h) {
-    if (!g_in_pass && g_rt_3d_active && g_game_cur_fbo == 0 && g_rt_3d_full_w > 0 && g_rt_3d_full_h > 0) {
-        int sx = (int)((long long)x * g_rt_3d.w / g_rt_3d_full_w);
-        int sy = (int)((long long)y * g_rt_3d.h / g_rt_3d_full_h);
-        int sw = (int)((long long)w * g_rt_3d.w / g_rt_3d_full_w);
-        int sh = (int)((long long)h * g_rt_3d.h / g_rt_3d_full_h);
-        C_ORIG(Scissor, sx, sy, sw, sh);
-        return;
-    }
-    C_ORIG(Scissor, x, y, w, h);
-}
-
 static void hook_Viewport(GLint x, GLint y, GLsizei w, GLsizei h) {
+    C_ORIG(Viewport, x, y, w, h);
     if (!g_in_pass) {
         g_vp_x = x; g_vp_y = y; g_vp_w = w; g_vp_h = h;
         if (w > g_max_vp_w) g_max_vp_w = w;
         if (h > g_max_vp_h) g_max_vp_h = h;
-        if (g_rt_3d_active && g_game_cur_fbo == 0 && g_rt_3d_full_w > 0 && g_rt_3d_full_h > 0) {
-            int sx = (int)((long long)x * g_rt_3d.w / g_rt_3d_full_w);
-            int sy = (int)((long long)y * g_rt_3d.h / g_rt_3d_full_h);
-            int sw = (int)((long long)w * g_rt_3d.w / g_rt_3d_full_w);
-            int sh = (int)((long long)h * g_rt_3d.h / g_rt_3d_full_h);
-            if (sw < 1) sw = 1;
-            if (sh < 1) sh = 1;
-            C_ORIG(Viewport, sx, sy, sw, sh);
-            return;
-        }
     }
-    C_ORIG(Viewport, x, y, w, h);
 }
 
 static void hook_Enable(GLenum cap) {
@@ -3155,33 +2396,9 @@ static void hook_FrontFace(GLenum mode) {
 }
 
 static void hook_Clear(GLbitfield mask) {
-    static GLbitfield s_last_cm = 0xffffffffu; static int s_cm_log = 0;
-    if (!g_in_pass) apply_pending_ui();
-    if (!g_in_pass && s_cm_log < 6 && mask != s_last_cm) { char cm[96]; s_last_cm = mask; s_cm_log++; snprintf(cm, sizeof(cm), "clr mask=0x%x vp=%dx%d fc=%d w=%d", (unsigned)mask, (int)g_vp_w, (int)g_vp_h, g_frame_composited, g_world_draws); glog(cm); }
-    if (!g_in_pass && (((mask & (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)) == (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)) || ((mask & GL_DEPTH_BUFFER_BIT) && g_frame_composited))) {
+    if (!g_in_pass && (mask & GL_COLOR_BUFFER_BIT) && (mask & GL_DEPTH_BUFFER_BIT)) {
         if (g_vp_w >= 400 && g_vp_h >= 240 && (g_max_vp_w < 400 || g_vp_w * 4 >= g_max_vp_w * 3)) {
             begin_new_frame_state();
-            if (g_rt_3d_active) {
-                g_rt_3d_active = 0;
-                if (g_game_cur_fbo == 0) C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, 0);
-            }
-        }
-    }
-    if (!g_in_pass && g_game_cur_fbo == 0 && !g_frame_composited && g_res_scale < 100 &&
-        (g_last_world_draws >= 3 || g_last_3d_draws >= 3) && g_vp_w >= 400 && g_vp_h >= 240 &&
-        (g_max_vp_w < 400 || g_vp_w * 4 >= g_max_vp_w * 3) &&
-        ((mask & (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)) == (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT))) {
-        int pct = g_res_scale < 40 ? 40 : g_res_scale;
-        int rw = ((g_vp_w * pct + 50) / 100) & ~1;
-        int rh = ((g_vp_h * pct + 50) / 100) & ~1;
-        if (rw < 128) rw = 128;
-        if (rh < 128) rh = 128;
-        if (ensure_3d_rt(rw, rh)) {
-            g_rt_3d_active = 1;
-            g_rt_3d_full_w = g_vp_w;
-            g_rt_3d_full_h = g_vp_h;
-            C_ORIG(BindFramebuffer, GL_FRAMEBUFFER, g_rt_3d.fbo);
-            C_ORIG(Viewport, 0, 0, g_rt_3d.w, g_rt_3d.h);
         }
     }
     C_ORIG(Clear, mask);
@@ -3207,83 +2424,28 @@ static EGLBoolean hook_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
     if (!g_in_pass && g_cfg_enabled && g_shadow_mode > 0 && !g_frame_composited && g_world_draws >= 3) {
         run_deferred_shadow_composite("swap");
     }
-    if (!g_in_pass && g_rt_3d_active) resolve_3d_fbo("swap");
-    if (!g_in_pass && g_cfg_enabled && g_vsync >= 0 &&
-        (g_vsync_applied != g_vsync || g_vsync_dpy != dpy || g_vsync_surf != surface)) {
-        EGLint iv = g_vsync > 2 ? 2 : g_vsync;
-        EGLBoolean ok = eglSwapInterval(dpy, iv);
-        g_vsync_applied = g_vsync;
-        g_vsync_dpy = dpy;
-        g_vsync_surf = surface;
-        char msg[96];
-        snprintf(msg, sizeof(msg), "vsync set=%d ok=%d", iv, (int)ok);
-        glog(msg);
-    }
     begin_new_frame_state();
     if (g_orig_eglSwapBuffers) return g_orig_eglSwapBuffers(dpy, surface);
     return eglSwapBuffers(dpy, surface);
 }
 
-/* ---------- ELF GOT Installer (ARMv7 & ARM64) ---------- */
-
-#ifndef R_AARCH64_GLOB_DAT
-#define R_AARCH64_GLOB_DAT 1025
-#endif
-#ifndef R_AARCH64_JUMP_SLOT
-#define R_AARCH64_JUMP_SLOT 1026
-#endif
-
-#if defined(__aarch64__) || defined(__LP64__)
-typedef Elf64_Dyn  Gfx_Dyn;
-typedef Elf64_Phdr Gfx_Phdr;
-typedef Elf64_Half Gfx_Half;
-typedef Elf64_Addr Gfx_Addr;
-typedef Elf64_Sym  Gfx_Sym;
-typedef Elf64_Rela Gfx_Rel;
-#define GFX_R_TYPE(x)   ELF64_R_TYPE(x)
-#define GFX_R_SYM(x)    ELF64_R_SYM(x)
-#define GFX_DT_REL      DT_RELA
-#define GFX_DT_RELSZ    DT_RELASZ
-#define GFX_R_GLOB_DAT  R_AARCH64_GLOB_DAT
-#define GFX_R_JUMP_SLOT R_AARCH64_JUMP_SLOT
-#define GFX_ARCH_STR    "arm64"
-#else
-typedef Elf32_Dyn  Gfx_Dyn;
-typedef Elf32_Phdr Gfx_Phdr;
-typedef Elf32_Half Gfx_Half;
-typedef Elf32_Addr Gfx_Addr;
-typedef Elf32_Sym  Gfx_Sym;
-typedef Elf32_Rel  Gfx_Rel;
-#define GFX_R_TYPE(x)   ELF32_R_TYPE(x)
-#define GFX_R_SYM(x)    ELF32_R_SYM(x)
-#define GFX_DT_REL      DT_REL
-#define GFX_DT_RELSZ    DT_RELSZ
-#define GFX_R_GLOB_DAT  R_ARM_GLOB_DAT
-#define GFX_R_JUMP_SLOT R_ARM_JUMP_SLOT
-#define GFX_ARCH_STR    "arm32"
-#endif
+/* ---------- ELF GOT Installer (ARMv7) ---------- */
 
 struct ModInfo {
     uintptr_t base, lo, hi;
-    const Gfx_Dyn *dyn;
+    const Elf32_Dyn *dyn;
     int found;
 };
 
 static struct ModInfo g_target;
 static struct ModInfo g_modern;
 
-static int is_target_trainz(const char *nm) {
-    if (!nm) return 0;
-    return strstr(nm, "libtrainz_ang1gs.so") ||
-           strstr(nm, "libtrainz_ang17tgs.so") ||
-           strstr(nm, "libtrainz64.so");
-}
-
 static int phdr_cb(struct dl_phdr_info *info, size_t sz, void *data) {
     (void)sz; (void)data;
     if (!info->dlpi_name) return 0;
     struct ModInfo *dst = NULL;
-    if (is_target_trainz(info->dlpi_name)) dst = &g_target;
+    if (strstr(info->dlpi_name, "libtrainz_ang1gs.so") ||
+        strstr(info->dlpi_name, "libtrainz_ang17tgs.so")) dst = &g_target;
     else if (strstr(info->dlpi_name, "libtrainz_modern.so")) dst = &g_modern;
     if (!dst) return 0;
 
@@ -3291,22 +2453,22 @@ static int phdr_cb(struct dl_phdr_info *info, size_t sz, void *data) {
     dst->lo = UINTPTR_MAX;
     dst->hi = 0;
     dst->dyn = NULL;
-    for (Gfx_Half i = 0; i < info->dlpi_phnum; i++) {
-        const Gfx_Phdr *ph = &info->dlpi_phdr[i];
+    for (Elf32_Half i = 0; i < info->dlpi_phnum; i++) {
+        const Elf32_Phdr *ph = &info->dlpi_phdr[i];
         if (ph->p_type == PT_LOAD) {
             uintptr_t a = dst->base + ph->p_vaddr;
             uintptr_t b = a + ph->p_memsz;
             if (a < dst->lo) dst->lo = a;
             if (b > dst->hi) dst->hi = b;
         } else if (ph->p_type == PT_DYNAMIC) {
-            dst->dyn = (const Gfx_Dyn *)(dst->base + ph->p_vaddr);
+            dst->dyn = (const Elf32_Dyn *)(dst->base + ph->p_vaddr);
         }
     }
     dst->found = (dst->dyn != NULL);
     return 0;
 }
 
-static uintptr_t dyn_ptr(const struct ModInfo *m, Gfx_Addr p) {
+static uintptr_t dyn_ptr(const struct ModInfo *m, Elf32_Addr p) {
     if (!p) return 0;
     if (p >= m->lo && p < m->hi) return (uintptr_t)p;
     return m->base + (uintptr_t)p;
@@ -3318,16 +2480,16 @@ struct HookEntry {
     void      **orig;
 };
 
-static int scan_rel(const struct ModInfo *m, const Gfx_Rel *rels, size_t nrel,
-                    const Gfx_Sym *syms, const char *strs, size_t strsz,
+static int scan_rel(const struct ModInfo *m, const Elf32_Rel *rels, size_t nrel,
+                    const Elf32_Sym *syms, const char *strs, size_t strsz,
                     struct HookEntry *hs, size_t nh, int check_modern) {
     long pgsz = sysconf(_SC_PAGESIZE);
     if (pgsz <= 0) pgsz = 4096;
     int patched = 0;
     for (size_t i = 0; i < nrel; i++) {
-        unsigned t = (unsigned)GFX_R_TYPE(rels[i].r_info);
-        if (t != GFX_R_GLOB_DAT && t != GFX_R_JUMP_SLOT) continue;
-        const Gfx_Sym *sym = &syms[GFX_R_SYM(rels[i].r_info)];
+        unsigned t = ELF32_R_TYPE(rels[i].r_info);
+        if (t != R_ARM_GLOB_DAT && t != R_ARM_JUMP_SLOT) continue;
+        const Elf32_Sym *sym = &syms[ELF32_R_SYM(rels[i].r_info)];
         if (sym->st_name >= strsz) continue;
         const char *nm = strs + sym->st_name;
         for (size_t k = 0; k < nh; k++) {
@@ -3360,17 +2522,17 @@ static int is_sys_lib(const char *nm) {
 }
 
 static int scan_rel_egl(const struct ModInfo *m, const char *libname,
-                        const Gfx_Rel *rels, size_t nrel,
-                        const Gfx_Sym *syms, const char *strs, size_t strsz,
+                        const Elf32_Rel *rels, size_t nrel,
+                        const Elf32_Sym *syms, const char *strs, size_t strsz,
                         struct HookEntry *hs, size_t nh) {
     if (nrel > 200000) return 0;
     long pgsz = sysconf(_SC_PAGESIZE);
     if (pgsz <= 0) pgsz = 4096;
     int patched = 0;
     for (size_t i = 0; i < nrel; i++) {
-        unsigned t = (unsigned)GFX_R_TYPE(rels[i].r_info);
-        if (t != GFX_R_GLOB_DAT && t != GFX_R_JUMP_SLOT) continue;
-        const Gfx_Sym *sym = &syms[GFX_R_SYM(rels[i].r_info)];
+        unsigned t = ELF32_R_TYPE(rels[i].r_info);
+        if (t != R_ARM_GLOB_DAT && t != R_ARM_JUMP_SLOT) continue;
+        const Elf32_Sym *sym = &syms[ELF32_R_SYM(rels[i].r_info)];
         if (sym->st_name >= strsz) continue;
         const char *nm = strs + sym->st_name;
         for (size_t k = 0; k < nh; k++) {
@@ -3400,36 +2562,36 @@ static int extra_egl_cb(struct dl_phdr_info *info, size_t sz, void *data) {
     const char *nm = info->dlpi_name;
     if (is_sys_lib(nm)) return 0;
     if (strstr(nm, "libtrainz_gfx.so")) return 0;
-    if (is_target_trainz(nm)) return 0;
+    if (strstr(nm, "libtrainz_ang1gs.so") || strstr(nm, "libtrainz_ang17tgs.so")) return 0;
 
     struct ModInfo mi;
     memset(&mi, 0, sizeof(mi));
     mi.base = (uintptr_t)info->dlpi_addr;
     mi.lo = UINTPTR_MAX;
-    for (Gfx_Half i = 0; i < info->dlpi_phnum; i++) {
-        const Gfx_Phdr *ph = &info->dlpi_phdr[i];
+    for (Elf32_Half i = 0; i < info->dlpi_phnum; i++) {
+        const Elf32_Phdr *ph = &info->dlpi_phdr[i];
         if (ph->p_type == PT_LOAD) {
             uintptr_t a = mi.base + ph->p_vaddr;
             uintptr_t b = a + ph->p_memsz;
             if (a < mi.lo) mi.lo = a;
             if (b > mi.hi) mi.hi = b;
         } else if (ph->p_type == PT_DYNAMIC) {
-            mi.dyn = (const Gfx_Dyn *)(mi.base + ph->p_vaddr);
+            mi.dyn = (const Elf32_Dyn *)(mi.base + ph->p_vaddr);
         }
     }
     if (!mi.dyn) return 0;
 
     uintptr_t str_p = 0, sym_p = 0, rel_p = 0, jmp_p = 0;
     size_t str_sz = 0, rel_sz = 0, jmp_sz = 0;
-    for (const Gfx_Dyn *d = mi.dyn; d->d_tag != DT_NULL; d++) {
+    for (const Elf32_Dyn *d = mi.dyn; d->d_tag != DT_NULL; d++) {
         switch (d->d_tag) {
             case DT_STRTAB:   str_p = dyn_ptr(&mi, d->d_un.d_ptr); break;
-            case DT_STRSZ:    str_sz = (size_t)d->d_un.d_val; break;
+            case DT_STRSZ:    str_sz = d->d_un.d_val; break;
             case DT_SYMTAB:   sym_p = dyn_ptr(&mi, d->d_un.d_ptr); break;
-            case GFX_DT_REL:   rel_p = dyn_ptr(&mi, d->d_un.d_ptr); break;
-            case GFX_DT_RELSZ: rel_sz = (size_t)d->d_un.d_val; break;
+            case DT_REL:      rel_p = dyn_ptr(&mi, d->d_un.d_ptr); break;
+            case DT_RELSZ:    rel_sz = d->d_un.d_val; break;
             case DT_JMPREL:   jmp_p = dyn_ptr(&mi, d->d_un.d_ptr); break;
-            case DT_PLTRELSZ: jmp_sz = (size_t)d->d_un.d_val; break;
+            case DT_PLTRELSZ: jmp_sz = d->d_un.d_val; break;
             default: break;
         }
     }
@@ -3440,12 +2602,12 @@ static int extra_egl_cb(struct dl_phdr_info *info, size_t sz, void *data) {
         { "eglSwapBuffers",  (void *)hook_eglSwapBuffers,  (void **)&g_orig_eglSwapBuffers },
     };
     if (rel_p && rel_sz) {
-        ctx->patched += scan_rel_egl(&mi, nm, (const Gfx_Rel *)rel_p, rel_sz / sizeof(Gfx_Rel),
-                                     (const Gfx_Sym *)sym_p, (const char *)str_p, str_sz, hs_egl, 2);
+        ctx->patched += scan_rel_egl(&mi, nm, (const Elf32_Rel *)rel_p, rel_sz / sizeof(Elf32_Rel),
+                                     (const Elf32_Sym *)sym_p, (const char *)str_p, str_sz, hs_egl, 2);
     }
     if (jmp_p && jmp_sz) {
-        ctx->patched += scan_rel_egl(&mi, nm, (const Gfx_Rel *)jmp_p, jmp_sz / sizeof(Gfx_Rel),
-                                     (const Gfx_Sym *)sym_p, (const char *)str_p, str_sz, hs_egl, 2);
+        ctx->patched += scan_rel_egl(&mi, nm, (const Elf32_Rel *)jmp_p, jmp_sz / sizeof(Elf32_Rel),
+                                     (const Elf32_Sym *)sym_p, (const char *)str_p, str_sz, hs_egl, 2);
     }
     return 0;
 }
@@ -3463,15 +2625,15 @@ static int try_install(int wait_modern) {
 
     uintptr_t str_p = 0, sym_p = 0, rel_p = 0, jmp_p = 0;
     size_t str_sz = 0, rel_sz = 0, jmp_sz = 0;
-    for (const Gfx_Dyn *d = g_target.dyn; d->d_tag != DT_NULL; d++) {
+    for (const Elf32_Dyn *d = g_target.dyn; d->d_tag != DT_NULL; d++) {
         switch (d->d_tag) {
             case DT_STRTAB:   str_p = dyn_ptr(&g_target, d->d_un.d_ptr); break;
-            case DT_STRSZ:    str_sz = (size_t)d->d_un.d_val; break;
+            case DT_STRSZ:    str_sz = d->d_un.d_val; break;
             case DT_SYMTAB:   sym_p = dyn_ptr(&g_target, d->d_un.d_ptr); break;
-            case GFX_DT_REL:   rel_p = dyn_ptr(&g_target, d->d_un.d_ptr); break;
-            case GFX_DT_RELSZ: rel_sz = (size_t)d->d_un.d_val; break;
+            case DT_REL:      rel_p = dyn_ptr(&g_target, d->d_un.d_ptr); break;
+            case DT_RELSZ:    rel_sz = d->d_un.d_val; break;
             case DT_JMPREL:   jmp_p = dyn_ptr(&g_target, d->d_un.d_ptr); break;
-            case DT_PLTRELSZ: jmp_sz = (size_t)d->d_un.d_val; break;
+            case DT_PLTRELSZ: jmp_sz = d->d_un.d_val; break;
             default: break;
         }
     }
@@ -3511,29 +2673,27 @@ static int try_install(int wait_modern) {
         { "glCullFace",                 (void *)hook_CullFace,                 (void **)&g_orig_CullFace },
         { "glFrontFace",                (void *)hook_FrontFace,                (void **)&g_orig_FrontFace },
         { "glClear",                    (void *)hook_Clear,                    (void **)&g_orig_Clear },
-        { "glBindFramebuffer",          (void *)hook_BindFramebuffer,          (void **)&g_orig_BindFramebuffer },
-        { "glScissor",                  (void *)hook_Scissor,                  (void **)&g_orig_Scissor },
         { "glDrawElements",             (void *)hook_DrawElements,             (void **)&g_orig_DrawElements },
         { "glDrawArrays",               (void *)hook_DrawArrays,               (void **)&g_orig_DrawArrays },
     };
     size_t nh = sizeof(hs) / sizeof(hs[0]);
 
     if (wait_modern && g_modern.found && rel_p && rel_sz) {
-        int chk = scan_rel(&g_target, (const Gfx_Rel *)rel_p, rel_sz / sizeof(Gfx_Rel),
-                           (const Gfx_Sym *)sym_p, (const char *)str_p, str_sz, hs, 1, 1);
+        int chk = scan_rel(&g_target, (const Elf32_Rel *)rel_p, rel_sz / sizeof(Elf32_Rel),
+                           (const Elf32_Sym *)sym_p, (const char *)str_p, str_sz, hs, 1, 1);
         if (chk < 0) return 0;
         g_installed = 1;
     }
 
     int tot = 0;
     if (rel_p && rel_sz) {
-        int r = scan_rel(&g_target, (const Gfx_Rel *)rel_p, rel_sz / sizeof(Gfx_Rel),
-                         (const Gfx_Sym *)sym_p, (const char *)str_p, str_sz, hs, nh, 0);
+        int r = scan_rel(&g_target, (const Elf32_Rel *)rel_p, rel_sz / sizeof(Elf32_Rel),
+                         (const Elf32_Sym *)sym_p, (const char *)str_p, str_sz, hs, nh, 0);
         if (r > 0) tot += r;
     }
     if (jmp_p && jmp_sz) {
-        int r = scan_rel(&g_target, (const Gfx_Rel *)jmp_p, jmp_sz / sizeof(Gfx_Rel),
-                         (const Gfx_Sym *)sym_p, (const char *)str_p, str_sz, hs, nh, 0);
+        int r = scan_rel(&g_target, (const Elf32_Rel *)jmp_p, jmp_sz / sizeof(Elf32_Rel),
+                         (const Elf32_Sym *)sym_p, (const char *)str_p, str_sz, hs, nh, 0);
         if (r > 0) tot += r;
     }
     if (tot > 0) {
@@ -3548,8 +2708,8 @@ static int try_install(int wait_modern) {
         }
         char msg[384];
         snprintf(msg, sizeof(msg),
-                 "v3(%s) installed %d/%u GOT hooks (modern=%d dump=%d sh_mode=%d) miss=[%s]",
-                 GFX_ARCH_STR, tot, (unsigned)nh, g_modern.found, g_cfg_dump, g_shadow_mode, miss);
+                 "v3 installed %d/%u GOT hooks (modern=%d dump=%d sh_mode=%d) miss=[%s]",
+                 tot, (unsigned)nh, g_modern.found, g_cfg_dump, g_shadow_mode, miss);
         glog(msg);
     }
     if (g_installed && !g_orig_eglSwapBuffers) scan_extra_egl_hooks();
@@ -3591,14 +2751,4 @@ Java_com_n3vgames_android_trainz_TrainzGfx_installHooks(JNIEnv *env, jclass cls)
     int ok = g_installed ? 1 : try_install(0);
     pthread_mutex_unlock(&g_mu);
     return ok;
-}
-
-__attribute__((visibility("default"))) void tsagfx_on_swap(void) {
-    begin_new_frame_state();
-}
-
-JNIEXPORT void JNICALL
-Java_com_n3vgames_android_trainz_TrainzGfx_onSwapBuffers(JNIEnv *env, jclass cls) {
-    (void)env; (void)cls;
-    begin_new_frame_state();
 }
