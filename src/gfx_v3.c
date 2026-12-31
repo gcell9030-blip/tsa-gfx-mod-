@@ -4522,13 +4522,191 @@ static void hook_Clear(GLbitfield mask) {
     C_ORIG(Clear, mask);
 }
 
+/* --- UI Hide & Draw Call Logger (Drive HUD Modding) --- */
+#define DUMP_UI_DRAWS 1       /* 1 = catat draw call UI unik ke ui_draws.log */
+#define HIDE_UI_MODE  0       /* default: 0=normal, 1=selektif, 2=sembunyi semua UI */
+#define UI_LOG_PATH   "/sdcard/Trainz/ui_draws.log"
+#define UI_HIDE_FLAG  "/sdcard/Trainz/hide_ui"
+
+/* Isi dari hasil ui_draws.log untuk mode selektif (echo 2 > /sdcard/Trainz/hide_ui) */
+static const char *const UI_HIDE_FS[] = { NULL }; /* mis. "hud_panel.fsh", NULL */
+static const unsigned int UI_HIDE_TEX[] = { 0 };  /* mis. 42, 43, 0 */
+
+static int g_ui_hide_mode = HIDE_UI_MODE;
+static unsigned int g_ui_hide_last_f = 0xffffffffu;
+
+static void ui_poll_hide_flag(void) {
+    if (g_frame_no != g_ui_hide_last_f && (g_frame_no == 0 || (g_frame_no % 30u) == 0u)) {
+        g_ui_hide_last_f = g_frame_no;
+        FILE *fp = fopen(UI_HIDE_FLAG, "r");
+        if (!fp) {
+            g_ui_hide_mode = HIDE_UI_MODE;
+            return;
+        }
+        char buf[8];
+        size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
+        fclose(fp);
+        buf[n] = '\0';
+        if (n == 0 || buf[0] == '1') g_ui_hide_mode = 2;
+        else if (buf[0] == '2')      g_ui_hide_mode = 1;
+        else if (buf[0] == '0')      g_ui_hide_mode = 0;
+        else                         g_ui_hide_mode = HIDE_UI_MODE;
+    }
+}
+
+static int ui_match_selective(const struct ProgRec *pr, unsigned int tex0) {
+    if (pr && pr->fs_name[0]) {
+        for (int i = 0; UI_HIDE_FS[i] != NULL; i++) {
+            if (strcmp(pr->fs_name, UI_HIDE_FS[i]) == 0) return 1;
+        }
+    }
+    if (tex0 != 0) {
+        for (int i = 0; UI_HIDE_TEX[i] != 0; i++) {
+            if (UI_HIDE_TEX[i] == tex0) return 1;
+        }
+    }
+    return 0;
+}
+
+#if DUMP_UI_DRAWS
+struct UiSeenRec {
+    unsigned int prog;
+    unsigned int tex;
+    int          cnt;
+    int          bl;
+    int          dm;
+    unsigned int fb;
+    int          is_ui;
+    int          is_ortho;
+};
+static pthread_mutex_t g_ui_log_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct UiSeenRec g_ui_seen[300];
+static int g_ui_seen_cnt = 0;
+static int g_ui_log_started = 0;
+
+static void ui_log_unique(const struct ProgRec *pr, int is_indexed, GLenum mode,
+                          GLint first, GLsizei count, unsigned int tex0,
+                          unsigned int tcur, int at_idx, int is_ui, int is_ortho,
+                          int got_mvp, const float mvp[16]) {
+    pthread_mutex_lock(&g_ui_log_mu);
+    if (g_ui_seen_cnt >= 300) {
+        pthread_mutex_unlock(&g_ui_log_mu);
+        return;
+    }
+    for (int i = 0; i < g_ui_seen_cnt; i++) {
+        const struct UiSeenRec *r = &g_ui_seen[i];
+        if (r->prog == (unsigned int)pr->id && r->tex == tex0 &&
+            r->cnt == (int)count && r->bl == g_blend && r->dm == g_depth_mask &&
+            r->fb == (unsigned int)g_game_cur_fbo && r->is_ui == is_ui &&
+            r->is_ortho == is_ortho) {
+            pthread_mutex_unlock(&g_ui_log_mu);
+            return;
+        }
+    }
+    struct UiSeenRec *nr = &g_ui_seen[g_ui_seen_cnt++];
+    nr->prog = (unsigned int)pr->id;
+    nr->tex = tex0;
+    nr->cnt = (int)count;
+    nr->bl = g_blend;
+    nr->dm = g_depth_mask;
+    nr->fb = (unsigned int)g_game_cur_fbo;
+    nr->is_ui = is_ui;
+    nr->is_ortho = is_ortho;
+
+    char line[384];
+    float sx = got_mvp ? mvp[0]  : 0.0f;
+    float sy = got_mvp ? mvp[5]  : 0.0f;
+    float mx = got_mvp ? mvp[12] : 0.0f;
+    float my = got_mvp ? mvp[13] : 0.0f;
+    snprintf(line, sizeof(line),
+             "ui-draw f=%u fb=%u vp=%dx%d p=%u role=%d ui=%d ort=%d idx=%d mode=0x%x first=%d cnt=%d bl=%d dm=%d wd=%d fc=%d at=%d tex0=%u tcur=%u m=%d sc=(%.3f,%.3f) tr=(%.2f,%.2f) vs=%s fs=%s",
+             (unsigned int)g_frame_no, (unsigned int)g_game_cur_fbo,
+             (int)g_vp_w, (int)g_vp_h, (unsigned int)pr->id, (int)pr->role,
+             is_ui, is_ortho, is_indexed, (unsigned int)mode,
+             (int)first, (int)count, g_blend, g_depth_mask,
+             g_world_draws, g_frame_composited, at_idx, tex0, tcur,
+             got_mvp, sx, sy, mx, my,
+             pr->vs_name[0] ? pr->vs_name : "-",
+             pr->fs_name[0] ? pr->fs_name : "-");
+
+    ensure_dir(BASE_DIR);
+    FILE *fp = fopen(UI_LOG_PATH, g_ui_log_started ? "a" : "w");
+    if (fp) {
+        fprintf(fp, "%s\n", line);
+        fclose(fp);
+        g_ui_log_started = 1;
+    }
+    pthread_mutex_unlock(&g_ui_log_mu);
+}
+#endif
+
+static int ui_filter_draw(int is_indexed, GLenum mode, GLint first, GLsizei count) {
+    if (g_in_pass || !g_cur_prog || count <= 0) return 0;
+    ui_poll_hide_flag();
+
+    struct ProgRec *pr = prog_slot(g_cur_prog, 0);
+    if (!pr || !pr->linked || pr->role == ROLE_SKY) return 0;
+
+    int is_ui = (pr->role == ROLE_IGNORE || pr->is_ui);
+    int is_ortho = 0;
+    float mvp[16];
+    int got_mvp = 0;
+    if (pr->has_mvp) {
+        memcpy(mvp, pr->last_mvp, sizeof(mvp));
+        got_mvp = 1;
+    } else if (pr->has_vp && pr->has_model) {
+        mat4_mul(pr->last_vp, pr->last_model, mvp);
+        got_mvp = 1;
+    } else if (pr->has_proj && pr->has_mv) {
+        mat4_mul(pr->last_proj, pr->last_mv, mvp);
+        got_mvp = 1;
+    }
+    if (!is_ui && got_mvp && is_ortho_matrix(mvp)) is_ortho = 1;
+    if (!is_ui && !is_ortho) return 0;
+
+    int need_tex = (g_ui_hide_mode == 1);
+#if DUMP_UI_DRAWS
+    if (g_ui_seen_cnt < 300) need_tex = 1;
+#endif
+    unsigned int tex0 = 0, tcur = 0;
+    int at_idx = 0;
+    if (need_tex) {
+        GLint prev_at = GL_TEXTURE0, b0 = 0, bc = 0;
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_at);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &bc);
+        if (prev_at == GL_TEXTURE0) {
+            b0 = bc;
+        } else {
+            glActiveTexture(GL_TEXTURE0);
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &b0);
+            glActiveTexture((GLenum)prev_at);
+        }
+        tex0 = (unsigned int)b0;
+        tcur = (unsigned int)bc;
+        at_idx = (int)(prev_at - GL_TEXTURE0);
+    }
+
+#if DUMP_UI_DRAWS
+    ui_log_unique(pr, is_indexed, mode, first, count, tex0, tcur, at_idx, is_ui, is_ortho, got_mvp, mvp);
+#else
+    (void)is_indexed; (void)mode; (void)first; (void)tcur; (void)at_idx;
+#endif
+
+    if (g_vp_w < 400 || g_vp_h < 240) return 0;
+    if (g_ui_hide_mode == 2) return 1;
+    if (g_ui_hide_mode == 1 && ui_match_selective(pr, tex0)) return 1;
+    return 0;
+}
+
 static void hook_DrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) {
     record_draw(1, mode, count, type, 0, indices);
+    if (ui_filter_draw(1, mode, 0, count)) return;
     C_ORIG(DrawElements, mode, count, type, indices);
 }
 
 static void hook_DrawArrays(GLenum mode, GLint first, GLsizei count) {
     record_draw(0, mode, count, 0, first, NULL);
+    if (ui_filter_draw(0, mode, first, count)) return;
     C_ORIG(DrawArrays, mode, first, count);
 }
 
